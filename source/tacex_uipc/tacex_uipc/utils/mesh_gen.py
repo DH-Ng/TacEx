@@ -13,6 +13,7 @@ import wildmeshing as wm
 from isaaclab.utils import configclass
 
 from .native_output import isolate_native_output
+from .tri_mesh_cleanup import TriMeshCleanupCfg, clean_tri_mesh
 from .voxel_tet_mesh import voxel_tet_mesh
 from .create_surf_triangle_vis_material import (
     add_barycentric_primvar,
@@ -75,6 +76,9 @@ class TetMeshCfg:
     log_dir: str | None = None
     """Directory to keep the wildmeshing console output (``wildmeshing_<timestamp>.log``). ``None`` discards it."""
 
+    cleanup: TriMeshCleanupCfg | None = TriMeshCleanupCfg()
+    """Cleanup of the input triangle mesh (vertex welding etc.) before tetrahedralization. ``None`` disables it."""
+
 
 @configclass
 class VoxelTetMeshCfg:
@@ -111,6 +115,9 @@ class VoxelTetMeshCfg:
 
     snap_rounds: int = 5
     """Number of snapping rounds."""
+
+    cleanup: TriMeshCleanupCfg | None = TriMeshCleanupCfg()
+    """Cleanup of the input triangle mesh (vertex welding etc.) before tetrahedralization. ``None`` disables it."""
 
 
 @configclass
@@ -161,6 +168,17 @@ class TriMeshCfg:
 class MeshGenerator:
     def __init__(self, config: dict | TetMeshCfg | VoxelTetMeshCfg = None) -> None:
         self.voxel_cfg: VoxelTetMeshCfg | None = None
+        # cleanup of the input mesh, ``TetMeshCfg.cleanup`` defaults apply if no config is given
+        if config is None:
+            cleanup = TriMeshCleanupCfg()
+        elif isinstance(config, dict):
+            cleanup = config.get("cleanup", TriMeshCleanupCfg())
+        else:
+            cleanup = getattr(config, "cleanup", None)
+        if isinstance(cleanup, dict):
+            cleanup = TriMeshCleanupCfg(**cleanup)
+        self.cleanup_cfg: TriMeshCleanupCfg | None = cleanup
+
         if isinstance(config, VoxelTetMeshCfg):
             # voxel based meshing, no fTetWild tetrahedralizer needed
             self.voxel_cfg = config
@@ -303,6 +321,9 @@ class MeshGenerator:
     def compute_tet_mesh(self, points, triangles):
         triangles = np.array(triangles, dtype=np.uint32).reshape(-1, 3)
         points = np.array(points, dtype=np.float64)
+
+        if self.cleanup_cfg is not None:
+            points, triangles, _ = clean_tri_mesh(points, triangles, self.cleanup_cfg)
 
         if self.voxel_cfg is not None:
             c = self.voxel_cfg

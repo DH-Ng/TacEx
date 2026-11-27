@@ -137,12 +137,18 @@ def tet_volumes(points: np.ndarray, tets: np.ndarray) -> np.ndarray:
     return np.einsum("ij,ij->i", np.cross(b - a, c - a), d - a) / 6.0
 
 
-def boundary_faces(tets: np.ndarray) -> np.ndarray:
-    """Outward oriented boundary triangles of a positively oriented tet mesh."""
+def boundary_faces(tets: np.ndarray, return_tet_ids: bool = False):
+    """Outward oriented boundary triangles of a positively oriented tet mesh.
+
+    With ``return_tet_ids``, additionally returns the index of the tet of every boundary triangle.
+    """
     faces = tets[:, _TET_FACES].reshape(-1, 3)
     keys = np.sort(faces, axis=1)
     _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-    return faces[counts[inverse.reshape(-1)] == 1]
+    boundary = counts[inverse.reshape(-1)] == 1
+    if return_tet_ids:
+        return faces[boundary], np.flatnonzero(boundary) // len(_TET_FACES)
+    return faces[boundary]
 
 
 def voxel_tet_mesh(
