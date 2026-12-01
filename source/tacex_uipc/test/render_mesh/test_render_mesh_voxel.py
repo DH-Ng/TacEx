@@ -52,7 +52,8 @@ def result():
             spawn=sim_utils.UsdFileCfg(usd_path=f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini/Gelpad_low_res.usd"),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, GEL_Z)),
             mesh_cfg=VoxelTetMeshCfg(resolution=12),
-            constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+            # soft gel: the dent depths checked below are set for it
+            constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01),
             debug_vis=True,  # shows the voxel cage
         ),
     )

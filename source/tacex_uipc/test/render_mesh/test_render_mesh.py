@@ -100,7 +100,8 @@ def result():
             spawn=sim_utils.UsdFileCfg(usd_path=GEL_USD),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, GROUND_Z + 2e-4)),
             mesh_cfg=TetMeshCfg(stop_quality=8, max_its=100, edge_length_r=1 / 20),
-            constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+            # soft gel: the dent depths checked below are set for it
+            constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01),
             render_mesh_cfg=RenderMeshCfg(mapping="tetrahedral"),
             debug_vis=dv.DEBUG_VIS,
         ),
