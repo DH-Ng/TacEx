@@ -80,6 +80,9 @@ class CtrlCfg:
         1.7796,
         7.8556e-01,
     ]
+    # How deep each gelpad is pressed into the held asset by the closed gripper [m]
+    grasp_indentation = 0.0005
+
     reset_task_prop_gains = [300, 300, 300, 20, 20, 20]
     reset_rot_deriv_scale = 10.0
     default_task_prop_gains = [100, 100, 100, 30, 30, 30]

@@ -85,6 +85,9 @@ class FactoryUipcEnv(UipcRLEnv):
 
     def _init_tensors(self):
         """Initialize tensors once."""
+        # finger joint target for holding the asset, updated on reset (see `_compute_grasp_joint_pos`)
+        self.gripper_grasp_pos = self.cfg_task.held_asset_cfg.diameter / 2 * 1.25
+
         # Control targets.
         self.ctrl_target_joint_pos = torch.zeros(
             (self.num_envs, self._robot.num_joints), device=self.device
@@ -348,7 +351,7 @@ class FactoryUipcEnv(UipcRLEnv):
         self.generate_ctrl_signals(
             ctrl_target_fingertip_midpoint_pos=ctrl_target_fingertip_midpoint_pos,
             ctrl_target_fingertip_midpoint_quat=ctrl_target_fingertip_midpoint_quat,
-            ctrl_target_gripper_dof_pos=0.0,
+            ctrl_target_gripper_dof_pos=self.gripper_grasp_pos,
         )
 
     def _apply_action(self):
@@ -411,7 +414,7 @@ class FactoryUipcEnv(UipcRLEnv):
         self.generate_ctrl_signals(
             ctrl_target_fingertip_midpoint_pos=ctrl_target_fingertip_midpoint_pos,
             ctrl_target_fingertip_midpoint_quat=ctrl_target_fingertip_midpoint_quat,
-            ctrl_target_gripper_dof_pos=0.0,
+            ctrl_target_gripper_dof_pos=self.gripper_grasp_pos,
         )
 
     def generate_ctrl_signals(
@@ -665,16 +668,14 @@ class FactoryUipcEnv(UipcRLEnv):
         held_state[:, 0:3] += self.scene.env_origins[env_ids]
         held_state[:, 7:] = 0.0
         self._held_asset.write_root_pose_to_sim(held_state[:, 0:7], env_ids=env_ids)
-        self._held_asset.write_root_velocity_to_sim(held_state[:, 7:], env_ids=env_ids)
+        self._held_asset.write_root_velocity_to_sim(torch.zeros((self.num_envs, 6), device=self.device))
         self._held_asset.reset()
 
         fixed_state = self._fixed_asset.data.default_root_state.clone()[env_ids]
         fixed_state[:, 0:3] += self.scene.env_origins[env_ids]
         fixed_state[:, 7:] = 0.0
         self._fixed_asset.write_root_pose_to_sim(fixed_state[:, 0:7], env_ids=env_ids)
-        self._fixed_asset.write_root_velocity_to_sim(
-            fixed_state[:, 7:], env_ids=env_ids
-        )
+        self._fixed_asset.write_root_velocity_to_sim(torch.zeros((self.num_envs, 6), device=self.device))
         self._fixed_asset.reset()
 
     def set_pos_inverse_kinematics(
@@ -716,6 +717,10 @@ class FactoryUipcEnv(UipcRLEnv):
             # Update dof state.
             self._robot.write_joint_state_to_sim(self.joint_pos, self.joint_vel)
             self._robot.set_joint_position_target(self.ctrl_target_joint_pos)
+
+            # move the gelpads along with the teleported robot, before uipc is stepped
+            self._uipc_gelpad_left.write_default_state_to_sim()
+            self._uipc_gelpad_right.write_default_state_to_sim()
 
             # Simulate and update tensors.
             self.step_sim_no_action()
@@ -775,6 +780,35 @@ class FactoryUipcEnv(UipcRLEnv):
 
         return held_asset_relative_pos, held_asset_relative_quat
 
+    def _support_held_asset(self):
+        """Cancels the UIPC gravity of the held asset for the next step, while the gripper is not closed yet.
+
+        PhysX gravity is disabled during the reset, but the UIPC gravity cannot be changed at runtime. An upward
+        velocity of `g * dt` compensates it without teleporting the asset, so contacts still move it.
+        """
+        velocity = torch.zeros((self.num_envs, 6), device=self.device)
+        velocity[:, :3] = -torch.tensor(self.cfg.uipc_sim.gravity, device=self.device) * self.cfg.uipc_sim.dt
+        self._held_asset.write_root_velocity_to_sim(velocity)
+
+    def _compute_grasp_joint_pos(self) -> float:
+        """Finger joint position at which the gelpads press `ctrl.grasp_indentation` deep into the held asset.
+
+        UIPC contact forces are not applied to the PhysX fingers, i.e. the held asset does not stop the gripper.
+        Closing it further than this crushes the gelpads and the held asset, which breaks the UIPC solver.
+
+        Call it while the gelpads are undeformed. Uses the first environment (UIPC objects are single instance).
+        """
+        left = self._uipc_gelpad_left._sim_nodal_positions_w()
+        right = self._uipc_gelpad_right._sim_nodal_positions_w()
+        axis = right.mean(axis=0) - left.mean(axis=0)
+        axis /= np.linalg.norm(axis)
+        pad_gap = (right @ axis).min() - (left @ axis).max()
+        # the gap changes by the movement of both fingers
+        gap_at_closed_gripper = pad_gap - 2.0 * self._robot.data.joint_pos[0, 7:9].mean().item()
+
+        target_gap = self.cfg_task.held_asset_cfg.diameter - 2.0 * self.cfg.ctrl.grasp_indentation
+        return max(0.0, float(target_gap - gap_at_closed_gripper) / 2.0)
+
     def _set_franka_to_default_pose(self, joints, env_ids):
         """Return Franka to its default joint position."""
         gripper_width = self.cfg_task.held_asset_cfg.diameter / 2 * 1.25
@@ -790,6 +824,10 @@ class FactoryUipcEnv(UipcRLEnv):
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
         self._robot.reset()
         self._robot.set_joint_effort_target(joint_effort, env_ids=env_ids)
+
+        # move the gelpads along with the teleported robot, before uipc is stepped
+        self._uipc_gelpad_left.write_default_state_to_sim()
+        self._uipc_gelpad_right.write_default_state_to_sim()
 
         self.step_sim_no_action()
 
@@ -843,9 +881,7 @@ class FactoryUipcEnv(UipcRLEnv):
         fixed_state[:, 7:] = 0.0  # vel
         # (1.d.) Update values.
         self._fixed_asset.write_root_pose_to_sim(fixed_state[:, 0:7], env_ids=env_ids)
-        self._fixed_asset.write_root_velocity_to_sim(
-            fixed_state[:, 7:], env_ids=env_ids
-        )
+        self._fixed_asset.write_root_velocity_to_sim(torch.zeros((self.num_envs, 6), device=self.device))
         self._fixed_asset.reset()
 
         # (1.e.) Noisy position observation.
@@ -1037,7 +1073,7 @@ class FactoryUipcEnv(UipcRLEnv):
         held_state[:, 3:7] = translated_held_asset_quat
         held_state[:, 7:] = 0.0
         self._held_asset.write_root_pose_to_sim(held_state[:, 0:7])
-        self._held_asset.write_root_velocity_to_sim(held_state[:, 7:])
+        self._held_asset.write_root_velocity_to_sim(torch.zeros((self.num_envs, 6), device=self.device))
         self._held_asset.reset()
 
         #  Close hand
@@ -1050,12 +1086,16 @@ class FactoryUipcEnv(UipcRLEnv):
             reset_task_prop_gains, self.cfg.ctrl.reset_rot_deriv_scale
         )
 
+        self._support_held_asset()
         self.step_sim_no_action()
+
+        self.gripper_grasp_pos = self._compute_grasp_joint_pos()
 
         grasp_time = 0.0
         while grasp_time < 0.25:
-            self.ctrl_target_joint_pos[env_ids, 7:] = 0.0  # Close gripper.
+            self.ctrl_target_joint_pos[env_ids, 7:] = self.gripper_grasp_pos  # Close gripper.
             self.close_gripper_in_place()
+            self._support_held_asset()
             self.step_sim_no_action()
             grasp_time += self.sim.get_physics_dt()
 
