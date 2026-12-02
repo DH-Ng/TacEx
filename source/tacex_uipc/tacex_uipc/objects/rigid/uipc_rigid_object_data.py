@@ -93,24 +93,31 @@ class UipcRigidObjectData:
     ##
 
     @property
-    def root_pos_w(self) -> torch.Tensor:
-        """Root position from nodal positions of the simulation mesh for the deformable bodies in simulation world frame.
-        Shape is (num_instances, 3).
-
-        This quantity is computed as the mean of the nodal positions.
+    def root_pose_w(self) -> torch.Tensor:
+        """Root pose ``[pos, quat]`` of the Uipc rigid body in simulation world frame.
+        Shape is (num_instances, 7). The quaternion is in (w, x, y, z).
         """
-        # return self.nodal_pos_w.mean(dim=1)
         geom = self._uipc_sim.scene.geometries()
-        geo_slot, geo_slot_rest = geom.find(
+        geo_slot, _ = geom.find(
             self._uipc_rigid_object.obj_id
         )  # todo instead of finding obj, lets just save ref to geo_slot in uipc_object
 
-        # NOTE: transformation is w.r.t. to initial pose -> so, how do we get the initial pose tf matrix?
+        # the body transform is rotation + translation only (the scale is applied to the mesh points)
         trans = geo_slot.geometry().transforms().view()
-        trans = torch.tensor(trans, device=self.device).reshape(1, 4, 4)
-        root_pos_w, root_orient_w = math_utils.unmake_pose(trans)
-        # print("Root pos w of abd body: ", root_pos_w)
-        return root_pos_w.reshape(1, 3)  # todo need to adjust once we go multi env
+        trans = torch.tensor(trans, dtype=torch.float32, device=self.device).reshape(1, 4, 4)
+        pos, rot_mat = math_utils.unmake_pose(trans)
+        quat = math_utils.quat_from_matrix(rot_mat)
+        return torch.cat((pos, quat), dim=-1)  # todo need to adjust once we go multi env
+
+    @property
+    def root_pos_w(self) -> torch.Tensor:
+        """Root position of the Uipc rigid body. Shape is (num_instances, 3)."""
+        return self.root_pose_w[:, :3]
+
+    @property
+    def root_quat_w(self) -> torch.Tensor:
+        """Root orientation (w, x, y, z) of the Uipc rigid body. Shape is (num_instances, 4)."""
+        return self.root_pose_w[:, 3:]
 
     # @property
     # def root_vel_w(self) -> torch.Tensor:

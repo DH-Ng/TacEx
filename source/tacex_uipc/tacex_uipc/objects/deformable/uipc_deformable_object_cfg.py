@@ -25,9 +25,10 @@ class UipcDeformableObjectCfg(UipcObjectCfg):
     @configclass
     class StableNeoHookeanCfg:
         # class_type = StableNeoHookean
-        youngs_modulus: float = 0.01
+        youngs_modulus: float = 0.15
         """
-        in [MPa]
+        in [MPa]. The default is an estimate for the silicone gel of a GelSight Mini (55 Shore 00, roughly
+        0.1-0.4 MPa), not calibrated with a measurement.
         """
 
         poisson_rate: float = 0.49
@@ -43,7 +44,7 @@ class UipcDeformableObjectCfg(UipcObjectCfg):
         """Settings of the deformation visualization (``debug_deformation_vis``).
 
         The chosen quantity is computed per simulation vertex, interpolated onto the render mesh and mapped onto a
-        color ramp (blue = low, green, red = high). Optionally, the elastic nodal forces are drawn as arrows.
+        color map (:attr:`colormap`). Optionally, the elastic nodal forces are drawn as arrows.
         """
 
         quantity: Literal["energy", "force", "displacement"] = "energy"
@@ -55,10 +56,33 @@ class UipcDeformableObjectCfg(UipcObjectCfg):
         - ``"displacement"``: displacement from the rest shape after rigid alignment (Kabsch) [m].
         """
 
-        value_range: tuple[float, float] | None = None
-        """Values mapped to the start and the end of the color ramp, in the unit of :attr:`quantity`.
+        colormap: Literal["viridis", "turbo", "blue_green_red"] = "viridis"
+        """Color map. ``viridis`` is perceptually uniform and readable with color vision deficiencies."""
 
-        If None, the range is ``(0, max)`` of the current frame (relative visualization).
+        unlit: bool = True
+        """Show the colors independent of the lighting, so that equal values look equal everywhere."""
+
+        energy_location: Literal["vertex", "tet"] = "vertex"
+        """``"vertex"``: smooth values, averaged onto the vertices. ``"tet"``: one value per surface triangle (the one
+        of its tet), which keeps peaks. Only for ``quantity="energy"`` and without a separate render mesh."""
+
+        show_edges: bool = False
+        """Draw the triangle edges of the render mesh on top of the colors (triangle meshes only)."""
+
+        show_color_bar: bool = True
+        """Show a window with the color bar and the current range (with GUI only)."""
+
+        auto_range: Literal["running", "frame"] = "running"
+        """Upper bound of the automatic range (:attr:`value_range` None). ``"running"``: largest value since the last
+        reset, so that the colors are comparable between frames. ``"frame"``: largest value of the current frame."""
+
+        over_range_color: tuple[float, float, float] | None = (1.0, 0.0, 1.0)
+        """Color of values above the range. If None, they get the color of the upper bound."""
+
+        value_range: tuple[float, float] | None = None
+        """Values mapped to the start and the end of the color map, in the unit of :attr:`quantity`.
+
+        If None, the range is ``(0, max)``, see :attr:`auto_range`.
         """
 
         auto_range_floor: float | None = None
@@ -93,7 +117,8 @@ class UipcDeformableObjectCfg(UipcObjectCfg):
         """Line width of the force arrows [m]. If None, 0.3 % of the bounding box diagonal."""
 
         material_path: str = "/World/Materials/DeformationVisMat"
-        """Path of the deformation vis material. Shared by all objects with the same :attr:`primvar_name`."""
+        """Path of the deformation vis material. A suffix for the material settings is appended, so that objects with
+        the same settings share a material."""
 
         primvar_name: str = "deformValue"
         """Name of the per-vertex primvar that holds the normalized values."""

@@ -121,36 +121,32 @@ class UipcRigidObject(UipcObject):
         #     env_ids = slice(None)
         #     physx_env_ids = self._ALL_INDICES
 
-        # write pose
-        # self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
-        pose_matrix = math_utils.make_pose(
-            root_pose[:, :3], math_utils.matrix_from_quat(root_pose[:, 3:])
-        )
+        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
+        pose_matrix = math_utils.make_pose(root_pose[:, :3], math_utils.matrix_from_quat(root_pose[:, 3:]))
         view(self._state_geo.transforms())[:, :] = pose_matrix.cpu()
-        # Copy modified data back to backend
-        self._state_accessor.copy_from(self._state_geo)
+        self._write_state()
 
-    def write_root_velocity_to_sim(
-        self, root_velocity: torch.Tensor, env_ids: Sequence[int] | None = None
-    ):
-        """Set the root center of mass velocity over selected environment indices into the simulation.
+    def write_root_velocity_to_sim(self, root_velocity: torch.Tensor, env_ids: Sequence[int] | None = None):
+        """Sets the velocity of the UIPC rigid body into the UIPC simulation.
+
+        The velocity refers to the origin of the body frame (see :attr:`UipcRigidObjectData.root_pose_w`).
+        Kinematic bodies are not moved by it.
 
         Args:
-            root_velocity: Root center of mass velocities in simulation world frame.
-                           The velocities will be written into the UIPC sim for the object.
-                           Shape is (len(env_ids), 6).
+            root_velocity: Linear and angular velocity in simulation world frame.
+                Shape is (num_instances, 6).
+            env_ids: Ignored (single instance only).
         """
-        # resolve all indices
-        # physx_env_ids = env_ids
-        # if env_ids is None:
-        #     env_ids = slice(None)
-        #     physx_env_ids = self._ALL_INDICES
+        root_velocity = root_velocity.reshape(-1, 6).to(dtype=torch.float64, device="cpu")
+        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
 
-        # write velocity
-        vel_buffer = view(self._state_geo.instances().find(builtin.velocity))
-        vel_buffer = root_velocity.numpy().cpu()
-
-        self._state_accessor.copy_to(self._state_geo)
+        # uipc stores the velocity as the time derivative of the body transform: dR/dt = [w]x R
+        rotation = torch.tensor(np.array(self._state_geo.transforms().view()), dtype=torch.float64)[:, :3, :3]
+        vel_matrix = torch.zeros((rotation.shape[0], 4, 4), dtype=torch.float64)
+        vel_matrix[:, :3, :3] = math_utils.skew_symmetric_matrix(root_velocity[:, 3:]) @ rotation
+        vel_matrix[:, :3, 3] = root_velocity[:, :3]
+        view(self._state_geo.instances().find(builtin.velocity))[:, :] = vel_matrix.numpy()
+        self._write_state()
 
     def update(self, dt: float):
         self._data.update(dt)
@@ -158,6 +154,12 @@ class UipcRigidObject(UipcObject):
     """
     Internal helper.
     """
+
+    def _write_state(self):
+        """Copies the state geometry (transform and velocity) back into the UIPC backend."""
+        self._state_accessor.copy_from(self._state_geo)
+        # update the scene geometries, so that the new state can be read back before the next sim step
+        self._uipc_sim.world.retrieve()
 
     def _setup_uipc_mesh(self):
         if self.cfg.mesh_cfg is None:
@@ -294,8 +296,8 @@ class UipcRigidObject(UipcObject):
         )
         # tell the backend we need transform information
         self._state_geo.instances().create(builtin.transform, Matrix4x4.Zero())
-        # # also need velocity information
-        # self._state_geo.instances().create(builtin.velocity, Vector3.Zero())
+        # also need velocity information
+        self._state_geo.instances().create(builtin.velocity, Matrix4x4.Zero())
 
         #     # set information about rigid body into data
         #     self._data.body_names = self.body_names
