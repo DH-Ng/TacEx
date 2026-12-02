@@ -152,23 +152,33 @@ class CustomEnvWindow(BaseEnvWindow):
         return self.current_object_name
 
     def _set_main_obj(self, value):
+        """Swaps the poses of the current main object and the selected object.
+
+        Note: move the sensor away from the main object first. The objects are teleported, so a shape that
+        ends up inside the gelpad breaks the UIPC simulation.
+        """
         print("Set new main obj ", value)
-        # get pose of old obj and of new current obj
-        old_obj: RigidObject = self.env.scene.rigid_objects[self.current_object_name]
+        old_obj: UipcRigidObject = self.env.scene.uipc_objects[self.current_object_name]
+        new_obj: UipcRigidObject = self.env.scene.uipc_objects[self.get_current_object_name()]
+        if old_obj is new_obj:
+            return
 
-        obj_name = self.get_current_object_name()
-        new_obj: RigidObject = self.env.scene.rigid_objects[obj_name]
+        # swap pose of old and new obj
+        old_pose = old_obj.data.root_pose_w
         new_pose = new_obj.data.root_pose_w
-
-        # swap position of old and new obj
         old_obj.write_root_pose_to_sim(new_pose)
-        new_obj.write_root_pose_to_sim(self.env.main_pose)
+        new_obj.write_root_pose_to_sim(old_pose)
+        # show the new poses immediately, even when the simulation is paused
+        self.env.uipc_sim.update_render_meshes()
 
     def _reset_env(self):
         self.env.reset()
+        # the shapes are back at their initial pose -> the first shape is the main object again
+        self.ui_window_elements["object_dropdown"].get_item_value_model().set_value(0)
+        self.current_object_name = self.object_names[0]
 
 
-def create_shapes_cfg() -> dict[str, RigidObjectCfg]:
+def create_shapes_cfg() -> dict[str, UipcRigidObjectCfg]:
     """Creates UipcRigidObjectCfg's for each usd file in the `{TACEX_ASSETS_DATA_DIR}/Props/tactile_test_shapes/` directory.
 
     The objects are spawned on a line along the y axis.
@@ -176,28 +186,35 @@ def create_shapes_cfg() -> dict[str, RigidObjectCfg]:
         shapes: dict of names and corresponding UipcRigidObjectCfg's
     """
     shapes = {}
-    usd_files_path = list(Path(f"{TACEX_ASSETS_DATA_DIR}/Props/tactile_test_shapes/").glob("*.usd"))
+    usd_files_path = sorted(list(Path(f"{TACEX_ASSETS_DATA_DIR}/Props/tactile_test_shapes/").glob("*.usd")))
 
     for i, file_path in enumerate(usd_files_path):
-        # cannot use all of them -> OutOfMemory
-        if i == 5:
-            break
         file_name = file_path.stem
+
+        if i == 0:
+            pos = [0.5, 0.0, 0.02]
+        else:
+            pos = [
+                0.5 - 0.25,
+                -0.025 * len(usd_files_path) / 2 + 0.025 * i,
+                0.02,
+            ]
 
         shapes[file_name] = UipcRigidObjectCfg(
             prim_path=f"/World/envs/env_.*/{file_name}",
-            init_state=UipcRigidObjectCfg.InitialStateCfg(pos=[0.5, 0.025 * i, 0.02]),
+            init_state=UipcRigidObjectCfg.InitialStateCfg(pos=pos),
             spawn=sim_utils.UsdFileCfg(
                 usd_path=str(file_path),
-                # scale=(0.8, 0.8, 0.8),
             ),
+            constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(kinematic=True),
+            debug_vis=True,
         )
 
     return shapes
 
 
 @configclass
-class BallRollingEnvCfg(DirectRLEnvCfg):
+class ShapeTouchEnvCfg(DirectRLEnvCfg):
     # viewer settings
     viewer: ViewerCfg = ViewerCfg()
     # viewer.eye = (0.6, 0.1, 0.025)
@@ -215,8 +232,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
         dt=1 / 60,
         render_interval=decimation,
         physx=PhysxCfg(
-            enable_ccd=True,  # needed for more stable ball_rolling
-            # bounce_threshold_velocity=10000,
+            enable_ccd=True,
         ),
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
@@ -360,10 +376,10 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
     )
 
 
-class BallRollingEnv(UipcRLEnv):
-    cfg: BallRollingEnvCfg
+class ShapeTouchEnv(UipcRLEnv):
+    cfg: ShapeTouchEnvCfg
 
-    def __init__(self, cfg: BallRollingEnvCfg, render_mode: str | None = None, **kwargs):
+    def __init__(self, cfg: ShapeTouchEnvCfg, render_mode: str | None = None, **kwargs):
         super().__init__(cfg, render_mode, **kwargs)
 
         # create buffer to store actions (= ik_commands)
@@ -383,6 +399,11 @@ class BallRollingEnv(UipcRLEnv):
         self._robot = TacExRobot(self.cfg.robot)
         self.scene.articulations["robot"] = self._robot
 
+        for obj_name, cfg in self.cfg.shapes.items():
+            self.scene.uipc_objects[obj_name] = UipcRigidObject(cfg)
+
+        self.object = list(self.scene.uipc_objects.values())[0]
+
         # clone, filter, and replicate
         self.scene.clone_environments(copy_from_source=False)
 
@@ -395,11 +416,8 @@ class BallRollingEnv(UipcRLEnv):
             visualizer_cfg=marker_cfg,
             target_frames=[
                 FrameTransformerCfg.FrameCfg(
-                    prim_path="/World/envs/env_.*/Robot/panda_hand",
+                    prim_path="/World/envs/env_.*/Robot/TCP",
                     name="end_effector",
-                    offset=OffsetCfg(
-                        pos=(0.0, 0.0, 0.131),  # 0.1034
-                    ),
                 ),
             ],
         )
@@ -448,12 +466,6 @@ class BallRollingEnv(UipcRLEnv):
         # set rigid object for attachment-constraint
         self._uipc_gelpad.constraint.isaaclab_rigid_object = self.scene.articulations["robot"]
 
-        for obj_name, cfg in self.cfg.shapes.items():
-            self.scene.uipc_objects[obj_name] = UipcRigidObject(cfg)
-
-        # set the current obj for the shape touch
-        self.object = list(self.scene.uipc_objects.values())[0]
-
     # MARK: pre-physics step calls
 
     def _pre_physics_step(self, actions: torch.Tensor):
@@ -477,6 +489,11 @@ class BallRollingEnv(UipcRLEnv):
     def _reset_idx(self, env_ids: torch.Tensor | None):
         super()._reset_idx(env_ids)
 
+        # the scene does not reset uipc objects yet -> move the shapes back to their initial pose here
+        for obj_name in self.cfg.shapes:
+            obj: UipcRigidObject = self.scene.uipc_objects[obj_name]
+            obj.write_root_pose_to_sim(obj.data.default_root_state)
+
         # set goal pos
         if self.goal_prim_view is not None:
             # move goal back to main area
@@ -492,13 +509,16 @@ class BallRollingEnv(UipcRLEnv):
         joint_vel = torch.zeros_like(joint_pos)
         self._robot.set_joint_position_target(joint_pos, env_ids=env_ids)
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
+        # move the gelpad along with the teleported robot, otherwise the UIPC solver has to drag it there
+        self._uipc_gelpad.write_default_state_to_sim()
+        self.uipc_sim.update_render_meshes()
 
     # MARK: observations
     def _get_observations(self) -> dict:
         pass
 
 
-def run_simulator(env: BallRollingEnv):
+def run_simulator(env: ShapeTouchEnv):
     """Runs the simulation loop."""
     # for convenience, we directly turn on debug_vis
     if env.cfg.gsmini.debug_vis:
@@ -517,23 +537,20 @@ def run_simulator(env: BallRollingEnv):
 
     # Simulation loop
     while simulation_app.is_running():
+        positions, orientations = env.goal_prim_view.get_world_poses()
+        env.ik_commands[:, :3] = positions - env.scene.env_origins
+        env.ik_commands[:, 3:] = orientations
+
         # perform physics step
         env._pre_physics_step(None)
         env._apply_action()
         env.scene.write_data_to_sim()
         env.sim.step(render=False)
 
-        positions, orientations = env.goal_prim_view.get_world_poses()
-        env.ik_commands[:, :3] = positions - env.scene.env_origins
-        env.ik_commands[:, 3:] = orientations
-
-        # update isaac buffers() -> also updates sensors
+        # update isaac buffers()
         env.scene.update(dt=env.physics_dt)
         # render scene for cameras (used by sensor)
         env.sim.render()
-
-    # )
-    #         env.gsmini.update(dt=env.physics_dt, force_recompute=True)
 
     env.close()
 
@@ -543,13 +560,13 @@ def run_simulator(env: BallRollingEnv):
 def main():
     """Main function."""
     # Define simulation env
-    env_cfg = BallRollingEnvCfg()
+    env_cfg = ShapeTouchEnvCfg()
     # override configurations with non-hydra CLI arguments
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     env_cfg.gsmini.debug_vis = args_cli.debug_vis
 
-    experiment = BallRollingEnv(env_cfg)
+    experiment = ShapeTouchEnv(env_cfg)
 
     # Now we are ready!
     print("[INFO]: Setup complete...")

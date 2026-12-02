@@ -490,9 +490,7 @@ def run_simulator(env: ShapeTouchEnv):
         env.scene.write_data_to_sim()
         env.sim.step(render=False)
 
-        # env.ik_commands = env.start_pose
-
-        # update isaac buffers() -> also updates sensors
+        # update isaac buffers()
         env.scene.update(dt=env.physics_dt)
         # render scene for cameras (used by sensor)
         env.sim.render()
