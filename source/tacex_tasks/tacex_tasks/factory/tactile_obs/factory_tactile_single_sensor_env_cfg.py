@@ -11,6 +11,7 @@ from isaaclab.sim import PhysxCfg, SimulationCfg
 from isaaclab.sim.spawners.materials.physics_materials_cfg import RigidBodyMaterialCfg
 from isaaclab.utils import configclass
 
+from tacex.simulation_approaches.gpu_taxim import TaximRandomizationCfg
 from tacex_assets import FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG
 from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
 
@@ -74,9 +75,14 @@ class FactoryTactileSingleEnvCfg(FactoryTactileEnvCfg):
     )
     # overwrite settings for optical sim
     gsmini_right.optical_sim_cfg = gsmini_right.optical_sim_cfg.replace(
-        with_shadow=False,
+        with_shadow=True,
         device="cuda",
-        tactile_img_res=(32, 32),
+        randomization=TaximRandomizationCfg(
+            background_dir="/home/duc/Projects/TacEx/source/tacex_assets/tacex_assets/data/Sensors/GelSight_Mini/backgrounds_random",
+            contact_scale=(0.2, 0.5),
+            blur_scale=(0.7, 1.5),
+        ),
+        tactile_img_res=(32, 24),
     )
 
     tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
