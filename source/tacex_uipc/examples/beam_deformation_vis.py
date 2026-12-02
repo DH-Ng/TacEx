@@ -32,8 +32,24 @@ parser.add_argument(
     nargs=2,
     default=None,
     metavar=("MIN", "MAX"),
-    help="Fixed value range for the color ramp (unit of the quantity). Default: (0, max) of each frame.",
+    help="Fixed value range for the color map (unit of the quantity). Default: (0, max), see --auto_range.",
 )
+parser.add_argument("--colormap", type=str, default="viridis", choices=["viridis", "turbo", "blue_green_red"])
+parser.add_argument(
+    "--auto_range",
+    type=str,
+    default="running",
+    choices=["running", "frame"],
+    help="Upper bound of the automatic range: largest value since the last reset, or of the current frame.",
+)
+parser.add_argument(
+    "--per_tet",
+    action="store_true",
+    help="Energy per tet instead of smooth vertex values (gelpads only, needs --vis_gelpads; the beam has a separate"
+    " render mesh).",
+)
+parser.add_argument("--edges", action="store_true", help="Draw the triangle edges on top of the colors.")
+parser.add_argument("--lit", action="store_true", help="Let the lighting shade the colors.")
 parser.add_argument("--force_arrows", action="store_true", help="Draw the elastic nodal forces as arrows.")
 parser.add_argument("--vis_gelpads", action="store_true", help="Visualize the deformation of the gelpads as well.")
 parser.add_argument("--max_steps", type=int, default=None, help="Stop after this many steps (default: run forever).")
@@ -86,12 +102,17 @@ SCHEDULE = {
 RESET_STEP = 400
 
 
-def deformation_vis_cfg() -> UipcDeformableObjectCfg.DeformationVisCfg:
+def deformation_vis_cfg(per_tet: bool = False) -> UipcDeformableObjectCfg.DeformationVisCfg:
     return UipcDeformableObjectCfg.DeformationVisCfg(
         quantity=args_cli.quantity,
         log_scale=args_cli.log_scale,
         value_range=tuple(args_cli.value_range) if args_cli.value_range is not None else None,
         draw_force_arrows=args_cli.force_arrows,
+        colormap=args_cli.colormap,
+        auto_range=args_cli.auto_range,
+        energy_location="tet" if per_tet else "vertex",
+        show_edges=args_cli.edges,
+        unlit=not args_cli.lit,
     )
 
 
@@ -351,7 +372,7 @@ def main():
     if args_cli.vis_gelpads:
         for gelpad_cfg in (env_cfg.gelpad_left_cfg, env_cfg.gelpad_right_cfg):
             gelpad_cfg.debug_deformation_vis = True
-            gelpad_cfg.deformation_vis_cfg = deformation_vis_cfg()
+            gelpad_cfg.deformation_vis_cfg = deformation_vis_cfg(per_tet=args_cli.per_tet)
 
     env = BeamDeformationVis(env_cfg)
     print("[INFO]: Setup complete...")

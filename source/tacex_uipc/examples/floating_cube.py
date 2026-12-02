@@ -86,7 +86,9 @@ def main():
             # scale=(0.1, 0.1, 0.1)
         ),
         # mesh_cfg=mesh_cfg,
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),  # UipcObjectCfg.AffineBodyConstitutionCfg() #
+        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(
+            youngs_modulus=0.01
+        ),  # UipcObjectCfg.AffineBodyConstitutionCfg() #
         constraint_cfg=UipcConstraintCfg(constraint_type=SoftPositionConstraint),
     )
     cube = UipcDeformableObject(cube_cfg)

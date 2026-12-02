@@ -104,7 +104,7 @@ def main():
         ),
         mesh_cfg=mesh_cfg,
         # mesh_cfg=None,
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01),
         debug_vis=True,
         debug_deformation_vis=True,
     )
@@ -143,7 +143,7 @@ def main():
             uipc_obj_class = UipcRigidObject
         else:
             uipc_obj_cfg_class = UipcDeformableObjectCfg
-            constitution_cfg = UipcDeformableObjectCfg.StableNeoHookeanCfg()
+            constitution_cfg = UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01)
             uipc_obj_class = UipcDeformableObject
 
         cube_cfg = uipc_obj_cfg_class(
