@@ -5,7 +5,7 @@
 # reg = Sdr.Registry()
 # print("\n".join(sorted(reg.GetNodeNames())))
 
-# -> Run this script inside the Isaac Sim script editor
+# -> Run this script inside the Isaac Sim script editor to see an example.
 
 from pxr import UsdGeom, UsdShade, Gf, Sdf
 import omni.usd
@@ -70,42 +70,14 @@ def add_barycentric_primvar(gprim: UsdGeom.Mesh, primvar_name="baryCoord"):
     return primvar
 
 
-def create_surf_tri_vis_material(
-    mat_path="/Materials/TriangleOutlineMat",
-    primvar_name="baryCoord",
-    outline_color=OUTLINE_COLOR,
-    outline_width=OUTLINE_WIDTH,
-    base_color=BASE_COLOR,
-):
-    stage = omni.usd.get_context().get_stage()
-    if stage is None:
-        raise RuntimeError("No USD stage available. Open a stage in Isaac Sim first.")
+def create_edge_mask_nodes(stage, mat_path: str, primvar_name="baryCoord", outline_width=OUTLINE_WIDTH):
+    """Shader nodes which are 1 at the triangle edges and 0 inside of the triangles.
 
-    # from pxr import Sdr
+    Needs the barycentric primvar of :func:`add_barycentric_primvar`.
 
-    # reg = Sdr.Registry()
-
-    # def has_node(id_):
-    #     return id_ in reg.GetNodeNames()
-
-    # print(
-    #     "Shader node availability:",
-    #     "\n ND_UsdPrimvarReader_vector3",
-    #     has_node("ND_UsdPrimvarReader_vector3"),
-    #     "\n separate3",
-    #     has_node("ND_extract_vector3"),
-    #     "\n min",
-    #     has_node("ND_min_float"),
-    #     "\n smooth",
-    #     has_node("ND_smoothstep_float"),
-    #     "\n sub",
-    #     has_node("ND_subtract_float"),
-    #     "\n make3",
-    #     has_node("ND_combine3_vector3"),  # ND_make_float3
-    # )
-
-    material = UsdShade.Material.Define(stage, mat_path)
-
+    Returns:
+        The shader whose output ``out`` is the mask.
+    """
     # Read values of the primvar
     primvar_reader = UsdShade.Shader.Define(stage, mat_path + "/PrimvarReader_float3")
     primvar_reader.CreateIdAttr("ND_UsdPrimvarReader_vector3")
@@ -155,6 +127,47 @@ def create_surf_tri_vis_material(
     one_minus.CreateInput("in1", Sdf.ValueTypeNames.Float).Set(1.0)
     one_minus.CreateInput("in2", Sdf.ValueTypeNames.Float).ConnectToSource(smooth.ConnectableAPI(), "out")
     # one_minus.CreateOutput("out", Sdf.ValueTypeNames.Float)
+
+    return one_minus
+
+
+def create_surf_tri_vis_material(
+    mat_path="/Materials/TriangleOutlineMat",
+    primvar_name="baryCoord",
+    outline_color=OUTLINE_COLOR,
+    outline_width=OUTLINE_WIDTH,
+    base_color=BASE_COLOR,
+):
+    stage = omni.usd.get_context().get_stage()
+    if stage is None:
+        raise RuntimeError("No USD stage available. Open a stage in Isaac Sim first.")
+
+    # from pxr import Sdr
+
+    # reg = Sdr.Registry()
+
+    # def has_node(id_):
+    #     return id_ in reg.GetNodeNames()
+
+    # print(
+    #     "Shader node availability:",
+    #     "\n ND_UsdPrimvarReader_vector3",
+    #     has_node("ND_UsdPrimvarReader_vector3"),
+    #     "\n separate3",
+    #     has_node("ND_extract_vector3"),
+    #     "\n min",
+    #     has_node("ND_min_float"),
+    #     "\n smooth",
+    #     has_node("ND_smoothstep_float"),
+    #     "\n sub",
+    #     has_node("ND_subtract_float"),
+    #     "\n make3",
+    #     has_node("ND_combine3_vector3"),  # ND_make_float3
+    # )
+
+    material = UsdShade.Material.Define(stage, mat_path)
+
+    one_minus = create_edge_mask_nodes(stage, mat_path, primvar_name, outline_width)
 
     # Make outline color (float3)
     outline_col_node = UsdShade.Shader.Define(stage, mat_path + "/OutlineColor")

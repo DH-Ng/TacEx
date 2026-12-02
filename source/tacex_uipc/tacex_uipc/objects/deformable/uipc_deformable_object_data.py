@@ -6,16 +6,6 @@ from typing import TYPE_CHECKING
 
 from isaaclab.utils.buffers import TimestampedBuffer
 
-try:
-    from isaacsim.util.debug_draw import _debug_draw
-
-    draw = _debug_draw.acquire_debug_draw_interface()
-except ImportError:
-    import warnings
-
-    warnings.warn("_debug_draw failed to import", ImportWarning)
-    draw = None
-
 if TYPE_CHECKING:
     from tacex_uipc.sim import UipcSim
 
@@ -43,7 +33,7 @@ class UipcDeformableObjectData:
     is older than the current simulation timestamp. The timestamp is updated whenever the data is updated.
     """
 
-    def __init__(self, uipc_sim: UipcSim, uipc_deformable_object: UipcDeformableObject, device: str):
+    def __init__(self, uipc_deformable_object: UipcDeformableObject, device: str):
         """Initializes the rigid object data.
 
         Args:
@@ -53,7 +43,7 @@ class UipcDeformableObjectData:
         # Set the parameters
         self.device = device
 
-        self._uipc_sim: UipcSim = weakref.proxy(uipc_sim)
+        self._uipc_sim: UipcSim = weakref.proxy(uipc_deformable_object.uipc_sim)
 
         # Set the root rigid body view
         # note: this is stored as a weak reference to avoid circular references between the asset class
@@ -135,7 +125,7 @@ class UipcDeformableObjectData:
     @property
     def surf_nodal_pos_w(self):
         """Surface nodal positions in simulation world frame. Shape is (num_instances, max_sim_vertices_per_body, 3)."""
-        if self._nodal_pos_w.timestamp < self._sim_timestamp:
+        if self._surf_nodal_pos_w.timestamp < self._sim_timestamp:
             all_trimesh_points = self._uipc_sim.sio.simplicial_surface(2).positions().view().reshape(-1, 3)
             surf_points = all_trimesh_points[
                 self._uipc_sim._surf_vertex_offsets[

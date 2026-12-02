@@ -230,7 +230,7 @@ class BeamTwistEnvCfg(DirectRLEnvCfg):
         # epsilon_r=0.01
     )
     gelpad_left_cfg = UipcDeformableObjectCfg(
-        prim_path="/World/envs/env_.*/Robot/gelpad_left",
+        prim_path="/World/envs/env_.*/Robot/gsmini_gelpad_left",
         mesh_cfg=gel_mesh_cfg,
         constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=1),
         constraint_cfg=UipcIsaacAttachmentsCfg(
@@ -242,7 +242,7 @@ class BeamTwistEnvCfg(DirectRLEnvCfg):
         ),
     )
     gelpad_right_cfg = UipcDeformableObjectCfg(
-        prim_path="/World/envs/env_.*/Robot/gelpad_right",
+        prim_path="/World/envs/env_.*/Robot/gsmini_gelpad_right",
         mesh_cfg=gel_mesh_cfg,
         constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=1),
         constraint_cfg=UipcIsaacAttachmentsCfg(
@@ -376,14 +376,14 @@ class BeamTwist(UipcRLEnv):
 
         # --- UIPC simulation setup ---
         # gelpad simulated via uipc
-        self._uipc_gelpad_left = UipcDeformableObject(self.cfg.gelpad_left_cfg, self.uipc_sim)
-        self._uipc_gelpad_right = UipcDeformableObject(self.cfg.gelpad_right_cfg, self.uipc_sim)
+        self._uipc_gelpad_left = UipcDeformableObject(self.cfg.gelpad_left_cfg)
+        self._uipc_gelpad_right = UipcDeformableObject(self.cfg.gelpad_right_cfg)
 
         # set rigid object for attachment-constraint
         self._uipc_gelpad_left.constraint.isaaclab_rigid_object = self.scene.articulations["robot"]
         self._uipc_gelpad_right.constraint.isaaclab_rigid_object = self.scene.articulations["robot"]
 
-        self.beam = UipcDeformableObject(self.cfg.beam, self.uipc_sim)
+        self.beam = UipcDeformableObject(self.cfg.beam)
 
         self.beam.constraint.isaaclab_rigid_object = plate
 

@@ -6,7 +6,8 @@ and no physics contact:
 - every approach gets its own group of ``NUM_ENVS`` sensor bodies (bare Xforms at ``/World/<approach>/env_i``);
   the GelSight sensor spawns its depth camera as a child, looking along +Z
   (camera_rot_offset = 180 deg about X, OpenGL convention).
-- the undeformed gelpad surface lies at ``clipping_range_m[0] + gelpad_height`` in front of the camera.
+- the undeformed gelpad surface lies at ``get_gel_surface_to_camera_distance_m()`` (gelpad underside distance +
+  gelpad height) in front of the camera.
 - "contact" envs get a visual-only sphere that penetrates the gelpad surface by ``INDENTATION_MM``;
   the "no contact" env has no indenter.
 
@@ -34,11 +35,14 @@ import torch
 
 import isaaclab.sim as sim_utils
 
-from tacex import GelSightSensor, GelSightSensorCfg
+from tacex import GelSightLatencyCfg, GelSightSensor, GelSightSensorCfg
+from tacex.simulation_approaches.contact import ContactRandomizationCfg, ContactSimulatorCfg
 from tacex.simulation_approaches.fots import FOTSMarkerSimulator
 from tacex.simulation_approaches.gpu_taxim import TaximSimulator
 from tacex.simulation_approaches.pix2pix import Pix2PixSimulator
+from tacex.simulation_approaches.tacsl.tacsl_sim import TacSLSimulator  # not via the package: no silent ImportError
 
+from tacex_assets.sensors.gelsight_mini.gsmini_tacsl import GELSIGHT_MINI_TACSL_CFG
 from tacex_assets.sensors.gelsight_mini import (
     GELSIGHT_MINI_PIX2PIX_CFG,
     GELSIGHT_MINI_TAXIM_CFG,
@@ -91,6 +95,7 @@ def _cfg(base_cfg: GelSightSensorCfg, group: str, **overrides) -> GelSightSensor
 SENSOR_CFGS: dict[str, GelSightSensorCfg] = {
     "taxim": _cfg(GELSIGHT_MINI_TAXIM_CFG, "taxim", data_types=["tactile_rgb", "height_map"]),
     "pix2pix": _cfg(GELSIGHT_MINI_PIX2PIX_CFG, "pix2pix", data_types=["tactile_rgb", "height_map"]),
+    "tacsl": _cfg(GELSIGHT_MINI_TACSL_CFG, "tacsl", data_types=["tactile_rgb", "height_map"]),
     "fots": _cfg(
         GELSIGHT_MINI_TAXIM_FOTS_CFG,
         "fots",
@@ -99,7 +104,24 @@ SENSOR_CFGS: dict[str, GelSightSensorCfg] = {
     ),
 }
 
-OPTICAL_APPROACHES = {"taxim": TaximSimulator, "pix2pix": Pix2PixSimulator}
+LATENCY_CFG = _cfg(
+    GELSIGHT_MINI_TAXIM_CFG,
+    "latency",
+    data_types=["tactile_rgb", "height_map", "camera_depth"],
+    update_period=0.0,
+    latency=GelSightLatencyCfg(lag_range=(0, 2), data_types=["height_map", "camera_depth"]),
+)
+
+CONTACT_CFG = _cfg(
+    GELSIGHT_MINI_TAXIM_CFG,
+    "contact",
+    data_types=["contact_depth", "contact_mask"],
+    optical_sim_cfg=None,
+    compute_indentation_depth_class="default",
+    contact_sim_cfg=ContactSimulatorCfg(threshold_mm=0.2, device=DEVICE),
+)
+
+OPTICAL_APPROACHES = {"taxim": TaximSimulator, "pix2pix": Pix2PixSimulator, "tacsl": TacSLSimulator}
 
 
 """
@@ -109,7 +131,7 @@ Helpers.
 
 def _build_group(group_idx: int, group: str, cfg: GelSightSensorCfg):
     """Spawns NUM_ENVS sensor bodies for one approach, plus an indenter sphere in every contact env."""
-    gelpad_surface_z = cfg.sensor_camera_cfg.clipping_range_m[0] + cfg.gelpad_dimensions.height
+    gelpad_surface_z = cfg.get_gel_surface_to_camera_distance_m()
     indenter_center_z = gelpad_surface_z - INDENTATION_MM / 1000.0 + INDENTER_RADIUS_M
     indenter_cfg = sim_utils.SphereCfg(
         radius=INDENTER_RADIUS_M,
@@ -146,6 +168,9 @@ def _changed_px(a: torch.Tensor, b: torch.Tensor, rel_thresh: float = 0.1) -> fl
 Fixtures.
 """
 
+extra_sensors: dict[str, GelSightSensor] = {}
+"""Latency and contact sensor, filled by :func:`scene`; kept apart from the sensors of the simulation approaches."""
+
 
 @pytest.fixture(scope="module")
 def scene():
@@ -155,13 +180,21 @@ def scene():
         _build_group(group_idx, group, cfg)
     sim_utils.update_stage()
 
+    _build_group(len(SENSOR_CFGS), "latency", LATENCY_CFG)
+    _build_group(len(SENSOR_CFGS) + 1, "contact", CONTACT_CFG)
+    sim_utils.update_stage()
+
     sensors = {group: GelSightSensor(cfg) for group, cfg in SENSOR_CFGS.items()}
+    latency_sensor = GelSightSensor(LATENCY_CFG)
+    contact_sensor = GelSightSensor(CONTACT_CFG)
     sim.reset()
     for _ in range(NUM_WARMUP_STEPS):
         sim.step()
         for sensor in sensors.values():
             sensor.update(DT, force_recompute=True)
 
+    extra_sensors["latency"] = latency_sensor
+    extra_sensors["contact"] = contact_sensor
     yield sim, sensors
     # no stage teardown, see module docstring
 
@@ -308,6 +341,131 @@ def test_fots_reset_is_per_env(scene):
     assert (after[kept_env] == SENTINEL).all(), "reset wrote into an env that was not reset"
     assert torch.equal(after[NO_CONTACT_ENV], before[NO_CONTACT_ENV])
     assert len(sensor._data.output["traj"][kept_env]) > 0
+
+"""
+Latency.
+"""
+
+
+def test_latency(scene, monkeypatch):
+    sim, _ = scene
+    sensor = extra_sensors["latency"]
+    _refresh(sim, sensor)
+
+    # height map of frame k: -0.1 * k mm everywhere
+    frame = {"k": 0}
+
+    def fake_height_map():
+        sensor._data.output["height_map"] = torch.full_like(sensor._data.output["height_map"], -0.1 * frame["k"])
+
+    monkeypatch.setattr(sensor, "_get_height_map", fake_height_map)
+
+    def capture(k):
+        frame["k"] = k
+        sensor.update(DT, force_recompute=True)
+
+    def shown():
+        """Frame number of the published height map per env."""
+        return (-sensor.data.output["height_map"][:, 0, 0] / 0.1).round().long().tolist()
+
+    sensor.reset()
+    assert ((sensor.latency_lags >= 0) & (sensor.latency_lags <= 2)).all()
+    sensor.latency_lags[:] = torch.arange(NUM_ENVS, device=DEVICE)  # 0, 1, 2
+
+    capture(1)
+    assert shown() == [1, 1, 1]  # the first frame after a reset fills the history
+    for k in range(2, 6):
+        capture(k)
+        assert shown() == [k, max(k - 1, 1), max(k - 2, 1)]
+    # indentation depth is not delayed
+    torch.testing.assert_close(sensor.indentation_depth, torch.full((NUM_ENVS,), 0.5, device=DEVICE))
+    # reading again does not advance the history
+    assert shown() == shown() == [5, 4, 3]
+    assert sensor.data.output["camera_depth"].dtype == torch.uint8
+
+    # only env 0 is due: the others keep their frame and their history
+    frame["k"] = 6
+    sensor._update_buffers_impl(torch.tensor([0], device=DEVICE))
+    assert shown() == [6, 4, 3]
+    capture(7)
+    assert shown() == [7, 5, 4]
+
+    # reset of one env
+    sensor.reset(torch.tensor([2], device=DEVICE))
+    sensor.latency_lags[2] = 2
+    assert shown() == [7, 5, 0]
+    capture(8)
+    assert shown() == [8, 7, 8]
+    capture(9)
+    assert shown() == [9, 8, 8]
+
+
+def test_latency_unknown_data_type_raises():
+    cfg = LATENCY_CFG.replace(latency=GelSightLatencyCfg(data_types=["marker_motion"]))
+    with pytest.raises(ValueError, match="marker_motion"):
+        GelSightSensor(cfg)
+
+"""
+Contact outputs.
+"""
+
+
+def test_contact_outputs(scene):
+    sim, _ = scene
+    sensor = extra_sensors["contact"]
+    _refresh(sim, sensor)
+
+    height_map = sensor.data.output["height_map"].clone()
+    depth, mask = sensor.data.output["contact_depth"], sensor.data.output["contact_mask"]
+    assert depth.shape == mask.shape == height_map.shape
+    expected = -height_map > 0.2
+    torch.testing.assert_close(mask, expected.float())
+    torch.testing.assert_close(depth, (-height_map) * expected)
+    assert mask[NO_CONTACT_ENV].sum() == 0
+    assert all(mask[env].sum() > 0 for env in CONTACT_ENVS)
+
+    sensor.reset(torch.tensor([CONTACT_ENVS[0]], device=DEVICE))
+    assert depth[CONTACT_ENVS[0]].sum() == 0 and mask[CONTACT_ENVS[0]].sum() == 0
+    assert mask[CONTACT_ENVS[1]].sum() > 0
+
+
+def test_contact_randomization(scene):
+    sim, _ = scene
+    sensor = extra_sensors["contact"]
+    simulator = sensor.contact_simulator
+    _refresh(sim, sensor)
+    reference = sensor.data.output["contact_depth"].clone()
+    height_map = sensor.data.output["height_map"].clone()
+
+    original = simulator.cfg
+    simulator.cfg = original.replace(
+        randomization=ContactRandomizationCfg(gain=(2.0, 2.0), shift_x_px=(10.0, 10.0))
+    )
+    try:
+        simulator._initialize_impl()
+        _refresh(sim, sensor)
+        # shifted by 10 px (towards lower columns) and scaled; the height map is not affected
+        torch.testing.assert_close(
+            sensor.data.output["contact_depth"][..., :-10], 2.0 * reference[..., 10:], atol=0.05, rtol=0.0
+        )
+        torch.testing.assert_close(sensor.data.output["height_map"], height_map, atol=0.01, rtol=0.0)
+
+        for offset in (-0.1, 0.1):
+            simulator.cfg = original.replace(randomization=ContactRandomizationCfg(gel_offset_mm=(offset, offset)))
+            simulator._initialize_impl()
+            _refresh(sim, sensor)
+            height = sensor.data.output["height_map"]
+            depth = torch.where(height < 0, offset - height, 0.0)
+            expected = depth * (depth > original.threshold_mm)
+            torch.testing.assert_close(sensor.data.output["contact_depth"], expected, atol=0.01, rtol=0.0)
+
+        simulator.cfg = original.replace(dropout_prob=1.0)
+        simulator._initialize_impl()
+        _refresh(sim, sensor)
+        assert sensor.data.output["contact_mask"].sum() == 0
+    finally:
+        simulator.cfg = original
+        simulator._initialize_impl()
 
 
 @pytest.mark.skip(reason="FEM (ManiSkill) approach needs a UIPC gelpad scene and only writes env 0 so far.")

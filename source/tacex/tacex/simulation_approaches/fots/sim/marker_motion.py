@@ -32,6 +32,7 @@ class MarkerMotion:
         x0=0,
         y0=0,
         is_flow=True,
+        marker_positions=None,
     ):
         self.frame0_blur = frame0_blur
 
@@ -55,22 +56,29 @@ class MarkerMotion:
 
         # self.xx_init, self.yy_init = np.meshgrid(self.x, self.y)
 
-        # compute marker indices based on number of markers per column/row and image shape
-        marker_x_idx = np.linspace(x0, self.tactile_img_width - x0, self.num_markers_col, dtype=int)
-        marker_y_idx = np.linspace(y0, self.tactile_img_height - y0, self.num_markers_row, dtype=int)
-        # marker_x_idx = np.arange(int(self.tactile_img_width/self.num_markers_col), self.tactile_img_width - int(self.tactile_img_width/self.num_markers_col), int(self.tactile_img_width/self.num_markers_col))
-        # marker_y_idx = np.arange(int(self.tactile_img_height/self.num_markers_row), self.tactile_img_height - int(self.tactile_img_height/self.num_markers_row), int(self.tactile_img_height/self.num_markers_row))
+        if marker_positions is not None:
+            # explicit marker layout (M, 2) as (x, y) pixels instead of the regular grid: handled as one row of M markers
+            positions = np.asarray(marker_positions, dtype=np.float32)
+            self.num_markers_col, self.num_markers_row = len(positions), 1
+            self.init_marker_x_pos = positions[None, :, 0].copy()
+            self.init_marker_y_pos = positions[None, :, 1].copy()
+        else:
+            # compute marker indices based on number of markers per column/row and image shape
+            marker_x_idx = np.linspace(x0, self.tactile_img_width - x0, self.num_markers_col, dtype=int)
+            marker_y_idx = np.linspace(y0, self.tactile_img_height - y0, self.num_markers_row, dtype=int)
+            # marker_x_idx = np.arange(int(self.tactile_img_width/self.num_markers_col), self.tactile_img_width - int(self.tactile_img_width/self.num_markers_col), int(self.tactile_img_width/self.num_markers_col))
+            # marker_y_idx = np.arange(int(self.tactile_img_height/self.num_markers_row), self.tactile_img_height - int(self.tactile_img_height/self.num_markers_row), int(self.tactile_img_height/self.num_markers_row))
 
-        marker_x_idx, marker_y_idx = np.meshgrid(marker_x_idx, marker_y_idx)
-        self.marker_x_idx = (marker_x_idx.reshape([1, -1])[0]).astype(np.int16)
-        self.marker_y_idx = (marker_y_idx.reshape([1, -1])[0]).astype(np.int16)
+            marker_x_idx, marker_y_idx = np.meshgrid(marker_x_idx, marker_y_idx)
+            self.marker_x_idx = (marker_x_idx.reshape([1, -1])[0]).astype(np.int16)
+            self.marker_y_idx = (marker_y_idx.reshape([1, -1])[0]).astype(np.int16)
 
-        self.init_marker_x_pos = self.xx[self.marker_y_idx, self.marker_x_idx].reshape(
-            [self.num_markers_row, self.num_markers_col]
-        )
-        self.init_marker_y_pos = self.yy[self.marker_y_idx, self.marker_x_idx].reshape(
-            [self.num_markers_row, self.num_markers_col]
-        )
+            self.init_marker_x_pos = self.xx[self.marker_y_idx, self.marker_x_idx].reshape(
+                [self.num_markers_row, self.num_markers_col]
+            )
+            self.init_marker_y_pos = self.yy[self.marker_y_idx, self.marker_x_idx].reshape(
+                [self.num_markers_row, self.num_markers_col]
+            )
 
         self.marker_x_pos = self.init_marker_x_pos
         self.marker_y_pos = self.init_marker_y_pos

@@ -10,31 +10,27 @@ import carb
 import isaacsim.core.utils.torch as torch_utils
 
 import isaaclab.sim as sim_utils
+import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
+from isaaclab.controllers import DifferentialIKController
 from isaaclab.envs import DirectRLEnv
-from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
+from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
+from isaaclab.markers.config import FRAME_MARKER_CFG
+from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
 from isaaclab.sim.schemas import modify_rigid_body_properties
+from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
 from isaaclab.sim.spawners.materials import spawn_rigid_body_material
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
-from isaaclab.utils.math import axis_angle_from_quat
-import isaaclab.utils.math as math_utils
-from isaaclab.utils.math import quat_apply
-
-from isaaclab.controllers import DifferentialIKController
-
-from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
-from isaaclab.markers.config import FRAME_MARKER_CFG
-from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
+from isaaclab.utils.math import axis_angle_from_quat, quat_apply
 
 from tacex import GelSightSensor
 
 from .. import factory_utils
 from ..factory_ik_joint_control_env import FactoryIKJointControlEnv
-
-# from ..factory_env import FactoryEnv
-
 from .factory_tactile_env_cfg import FactoryTactileEnvCfg
 from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractor
+
+# from ..factory_env import FactoryEnv
 
 
 class FactoryTactileEnv(FactoryIKJointControlEnv):
@@ -60,17 +56,21 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
         super().__init__(cfg, render_mode, **kwargs)
 
         # Feature extractor to extract 3D position of keypoints of the held asset from tactile RGB images
-        self.feature_extractor = TactileRGBFeatureExtractor(
-            self.cfg.tactile_rgb_feature_extractor,
-            self.device,
-            # None -> extractor uses its default dir (otherwise the path becomes "None/feature_extractor" in the cwd)
-            f"{self.cfg.log_dir}/feature_extractor" if self.cfg.log_dir is not None else None,
-        )
+        self.feature_extractor = self._create_feature_extractor()
 
         # keypoints buffer
         self.gt_keypoints = torch.ones(self.num_envs, self.num_keypoints, 3, dtype=torch.float32, device=self.device)
 
         self.set_debug_vis(self.cfg.debug_vis)
+
+    def _create_feature_extractor(self):
+        return TactileRGBFeatureExtractor(
+            self.cfg.tactile_rgb_feature_extractor, self.device, self._feature_extractor_log_dir()
+        )
+
+    def _feature_extractor_log_dir(self) -> str | None:
+        # None -> extractor uses its default dir (otherwise the path becomes "None/feature_extractor" in the cwd)
+        return f"{self.cfg.log_dir}/feature_extractor" if self.cfg.log_dir is not None else None
 
     def _setup_scene(self):
         """Initialize simulation scene."""
@@ -148,6 +148,9 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
+        self._setup_tactile_sensors()
+
+    def _setup_tactile_sensors(self):
         # GelSight Mini's
         self.gsmini_left = GelSightSensor(self.cfg.gsmini_left)
         self.scene.sensors["gsmini_left"] = self.gsmini_left

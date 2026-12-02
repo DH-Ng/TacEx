@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import datetime
 import pathlib
+from collections.abc import Callable
 
+import omni.log
 import omni.usd
 import usdrt
 import usdrt.Usd
@@ -10,17 +13,6 @@ from pxr import UsdGeom
 import isaaclab.sim as sim_utils
 from isaaclab.utils import configclass
 
-try:
-    from isaacsim.util.debug_draw import _debug_draw
-
-    draw = _debug_draw.acquire_debug_draw_interface()
-except ImportError:
-    import warnings
-
-    warnings.warn("_debug_draw failed to import", ImportWarning)
-    draw = None
-
-import numpy as np
 
 from uipc import Logger, Timer
 from uipc.core import Engine, Scene, SceneIO, World
@@ -38,6 +30,12 @@ class UipcSimCfg:
     update_render_meshes: bool = True
 
     debug_vis: bool = False
+    """Show the triangle outlines of the meshes created by :meth:`UipcSim.init_libuipc_scene_rendering` (libuipc
+    sample scenes).
+
+    The simulation meshes of uipc objects are visualized via the objects' ``debug_vis`` (triangle outlines, or the
+    simulation mesh wireframe for objects with a separate render mesh).
+    """
 
     dt: float = 0.01
 
@@ -48,10 +46,13 @@ class UipcSimCfg:
     "quiet" = do not export mesh
     """
 
-    workspace: str = str(pathlib.Path().resolve())
-    """Path to directory where the libuipc files (e.g. systems.json) should be saved.
+    workspace: str | None = None
+    """Directory for the libuipc workspace files (e.g. ``systems.json``, ``sanity_check/``, frames of
+    :meth:`UipcSim.save_frame`).
 
-    Defaults to current working directory.
+    If ``None`` (default), a new directory ``logs/uipc/<YYYY-mm-dd_HH-MM-SS>`` in the current working directory is
+    created for every :class:`UipcSim` (suffix ``_1``, ``_2``, ... if it exists already). Set it explicitly to replay
+    frames saved in a previous run (:meth:`UipcSim.replay_frame`). The resolved path is :attr:`UipcSim.workspace`.
     """
 
     logger_level: str = "Error"
@@ -142,8 +143,27 @@ class UipcSimCfg:
 class UipcSim:
     cfg: UipcSimCfg
 
+    _instance: UipcSim | None = None
+    """The single UipcSim of the process (libuipc itself has no singleton for Engine/World/Scene)."""
+
+    @classmethod
+    def instance(cls) -> UipcSim | None:
+        """The :class:`UipcSim` of the process, or ``None`` if there is none (like ``SimulationContext.instance()``)."""
+        return cls._instance
+
+    @classmethod
+    def clear_instance(cls) -> None:
+        """Release the singleton, so that a new :class:`UipcSim` can be created (like ``SimulationContext.clear_instance()``)."""
+        cls._instance = None
+
     def __init__(self, cfg: UipcSimCfg = UipcSimCfg()):
-        """Initialize the uipc simulation."""
+        """Initialize the uipc simulation.
+
+        Raises:
+            RuntimeError: If a UipcSim already exists. Only one is allowed per process.
+        """
+        if UipcSim._instance is not None:
+            raise RuntimeError("UipcSim already exists. Call UipcSim.clear_instance() before creating a new one.")
         # will be initialized in `setup_sim()`
         self.isaac_sim = None
         self.cfg: UipcSimCfg = cfg
@@ -154,9 +174,11 @@ class UipcSim:
         elif self.cfg.logger_level == "Info":
             Logger.set_level(Logger.Info)
 
-        pathlib.Path(self.cfg.workspace).mkdir(parents=True, exist_ok=True)
+        self.workspace: str = self._resolve_workspace()
+        """Directory of the libuipc workspace files (see :attr:`UipcSimCfg.workspace`)."""
+        omni.log.info(f"UIPC workspace: {self.workspace}")
 
-        self.engine: Engine = Engine(backend_name=self.cfg.device, workspace=self.cfg.workspace)
+        self.engine: Engine = Engine(backend_name=self.cfg.device, workspace=self.workspace)
         self.world: World = World(self.engine)
 
         # update uipc default config with our config
@@ -211,23 +233,75 @@ class UipcSim:
         self._surf_vertex_offsets = [0]
 
         self._fabric_meshes = []
+        # owner (uipc object) of each fabric mesh in `_fabric_meshes`
+        self._fabric_mesh_owners: list[UipcObject] = []
+        # index in `_fabric_meshes` -> uipc object with a separate render mesh (see `RenderMeshCfg`)
+        self._render_mesh_owners: dict[int, UipcObject] = {}
         self.uipc_objects: list[UipcObject] = []
+        # run by `setup_sim` before the world is initialized (see `add_pre_setup_callback`)
+        self._pre_setup_callbacks: list[Callable[[], None]] = []
+        self._post_step_callbacks: list[Callable[[], None]] = []
 
         self.stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
 
         # for updating render meshes
         self.sio = SceneIO(self.scene)
 
+        # register last, so that a failed init does not leave a half-built instance
+        UipcSim._instance = self
+
     def __del__(self):
         """Unsubscribe from the callbacks."""
         # clear debug visualization
-        if self._debug_vis_handle:
+        if getattr(self, "_debug_vis_handle", None):
             self._debug_vis_handle.unsubscribe()
             self._debug_vis_handle = None
 
+    def _resolve_workspace(self) -> str:
+        """Creates the workspace directory: the configured one, or a new ``logs/uipc/<timestamp>`` directory."""
+        if self.cfg.workspace is not None:
+            workspace = pathlib.Path(self.cfg.workspace).expanduser().resolve()
+            workspace.mkdir(parents=True, exist_ok=True)
+            return str(workspace)
+
+        root = pathlib.Path.cwd() / "logs" / "uipc"
+        root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        # unique per UipcSim: mkdir(exist_ok=False) is atomic, so parallel runs never share a directory
+        for i in range(1000):
+            workspace = root / (stamp if i == 0 else f"{stamp}_{i}")
+            try:
+                workspace.mkdir()
+                return str(workspace)
+            except FileExistsError:
+                continue
+        raise RuntimeError(f"Could not create a UIPC workspace directory in {root}.")
+
+    def add_pre_setup_callback(self, callback: Callable[[], None]):
+        """Calls ``callback`` in :meth:`setup_sim`, after all objects are created and before the world is initialized.
+
+        E.g. for attachments which have to be created after all other UIPC objects.
+        """
+        self._pre_setup_callbacks.append(callback)
+
+    def add_post_step_callback(self, callback: Callable[[], None]):
+        """Calls ``callback`` after every :meth:`step`, once the new state is retrieved."""
+        self._post_step_callbacks.append(callback)
+
     def setup_sim(self):
+        while self._pre_setup_callbacks:
+            self._pre_setup_callbacks.pop(0)()
+
         self.world.init(self.scene)
         self.world.retrieve()
+
+        # embed separate render meshes into their simulation meshes (rest configuration as seen by uipc)
+        if self._render_mesh_owners:
+            all_surf_points = self.sio.simplicial_surface(2).positions().view().reshape(-1, 3)
+            for i, owner in self._render_mesh_owners.items():
+                owner.init_render_mesh_mapping(
+                    all_surf_points[self._surf_vertex_offsets[i] : self._surf_vertex_offsets[i + 1]]
+                )
 
         # initialize callbacks
         self.isaac_sim: sim_utils.SimulationContext = sim_utils.SimulationContext.instance()
@@ -239,6 +313,8 @@ class UipcSim:
     def step(self, dt=0):
         self.world.advance()
         self.world.retrieve()
+        for callback in self._post_step_callbacks:
+            callback()
 
     def reset(self):
         # self.world.recover(0) # go back to frame 0
@@ -259,9 +335,20 @@ class UipcSim:
         # triangles = self.sio.simplicial_surface(2).triangles().topo().view()
         for i, fabric_prim in enumerate(self._fabric_meshes):
             trimesh_points = all_trimesh_points[self._surf_vertex_offsets[i] : self._surf_vertex_offsets[i + 1]]
+            owner = self._render_mesh_owners.get(i)
+            if owner is not None:
+                # separate render mesh: reconstruct render vertices from the embedding in the simulation mesh
+                owner.update_sim_mesh_vis(trimesh_points)
+                trimesh_points = owner.compute_render_points(trimesh_points)
 
             fabric_mesh_points = fabric_prim.GetAttribute("points")
             fabric_mesh_points.Set(usdrt.Vt.Vec3fArray(trimesh_points))
+
+            # deformation visualization (e.g. elastic energy/forces), see `UipcDeformableObjectCfg.debug_deformation_vis`
+            vis_owner = self._fabric_mesh_owners[i] if i < len(self._fabric_mesh_owners) else None
+            if vis_owner is not None and getattr(vis_owner.cfg, "debug_deformation_vis", False):
+                surf_points = all_trimesh_points[self._surf_vertex_offsets[i] : self._surf_vertex_offsets[i + 1]]
+                vis_owner.update_deformation_vis(surf_points, trimesh_points)
 
             # if self.cfg.debug_vis:
             #     # draw surface mesh
@@ -273,11 +360,6 @@ class UipcSim:
             #         #     [tet_points[0]] * 2, tet_points[1:], color * 2, [10] * 2
             #         # )  # draw from point 0 to every other point (3 times 0, cause line from 0 to the other 3 points)
             #         # draw.draw_lines([tet_points[1]] * 1, tet_points[2:], color * 1, [10] * 1)
-
-        if self.cfg.debug_vis:
-            draw.clear_points()
-            points = np.array(all_trimesh_points)
-            draw.draw_points(points, [(255, 0, 255, 0.5)] * points.shape[0], [30] * points.shape[0])
 
         # if self.isaac_sim is not None:
         #     # additional render call to somewhat mitigate render delay

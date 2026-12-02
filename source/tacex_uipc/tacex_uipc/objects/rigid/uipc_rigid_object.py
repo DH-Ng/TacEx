@@ -8,16 +8,6 @@ import omni.log
 import omni.usd
 from pxr import Gf, UsdGeom
 
-try:
-    from isaacsim.util.debug_draw import _debug_draw
-
-    draw = _debug_draw.acquire_debug_draw_interface()
-except ImportError:
-    import warnings
-
-    warnings.warn("_debug_draw failed to import", ImportWarning)
-    draw = None
-
 import numpy as np
 
 import warp as wp
@@ -45,7 +35,7 @@ import isaaclab.utils.math as math_utils
 wp.init()
 
 
-from tacex_uipc.utils import MeshGenerator, TetMeshCfg
+from tacex_uipc.utils import MeshGenerator, TetMeshCfg, VoxelTetMeshCfg
 
 from ..uipc_object import UipcObject
 from .uipc_rigid_object_data import UipcRigidObjectData
@@ -66,13 +56,13 @@ class UipcRigidObject(UipcObject):
     cfg: UipcRigidObjectCfg
     """Configuration instance for the rigid object."""
 
-    def __init__(self, cfg: UipcRigidObjectCfg, uipc_sim: UipcSim):
+    def __init__(self, cfg: UipcRigidObjectCfg):
         """Initialize the uipc object.
 
         Args:
             cfg: A configuration instance.
         """
-        super().__init__(cfg, uipc_sim)
+        super().__init__(cfg)
 
     """
     Properties
@@ -131,36 +121,32 @@ class UipcRigidObject(UipcObject):
         #     env_ids = slice(None)
         #     physx_env_ids = self._ALL_INDICES
 
-        # write pose
-        # self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
-        pose_matrix = math_utils.make_pose(
-            root_pose[:, :3], math_utils.matrix_from_quat(root_pose[:, 3:])
-        )
+        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
+        pose_matrix = math_utils.make_pose(root_pose[:, :3], math_utils.matrix_from_quat(root_pose[:, 3:]))
         view(self._state_geo.transforms())[:, :] = pose_matrix.cpu()
-        # Copy modified data back to backend
-        self._state_accessor.copy_from(self._state_geo)
+        self._write_state()
 
-    def write_root_velocity_to_sim(
-        self, root_velocity: torch.Tensor, env_ids: Sequence[int] | None = None
-    ):
-        """Set the root center of mass velocity over selected environment indices into the simulation.
+    def write_root_velocity_to_sim(self, root_velocity: torch.Tensor, env_ids: Sequence[int] | None = None):
+        """Sets the velocity of the UIPC rigid body into the UIPC simulation.
+
+        The velocity refers to the origin of the body frame (see :attr:`UipcRigidObjectData.root_pose_w`).
+        Kinematic bodies are not moved by it.
 
         Args:
-            root_velocity: Root center of mass velocities in simulation world frame.
-                           The velocities will be written into the UIPC sim for the object.
-                           Shape is (len(env_ids), 6).
+            root_velocity: Linear and angular velocity in simulation world frame.
+                Shape is (num_instances, 6).
+            env_ids: Ignored (single instance only).
         """
-        # resolve all indices
-        # physx_env_ids = env_ids
-        # if env_ids is None:
-        #     env_ids = slice(None)
-        #     physx_env_ids = self._ALL_INDICES
+        root_velocity = root_velocity.reshape(-1, 6).to(dtype=torch.float64, device="cpu")
+        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
 
-        # write velocity
-        vel_buffer = view(self._state_geo.instances().find(builtin.velocity))
-        vel_buffer = root_velocity.numpy().cpu()
-
-        self._state_accessor.copy_to(self._state_geo)
+        # uipc stores the velocity as the time derivative of the body transform: dR/dt = [w]x R
+        rotation = torch.tensor(np.array(self._state_geo.transforms().view()), dtype=torch.float64)[:, :3, :3]
+        vel_matrix = torch.zeros((rotation.shape[0], 4, 4), dtype=torch.float64)
+        vel_matrix[:, :3, :3] = math_utils.skew_symmetric_matrix(root_velocity[:, 3:]) @ rotation
+        vel_matrix[:, :3, 3] = root_velocity[:, :3]
+        view(self._state_geo.instances().find(builtin.velocity))[:, :] = vel_matrix.numpy()
+        self._write_state()
 
     def update(self, dt: float):
         self._data.update(dt)
@@ -168,6 +154,12 @@ class UipcRigidObject(UipcObject):
     """
     Internal helper.
     """
+
+    def _write_state(self):
+        """Copies the state geometry (transform and velocity) back into the UIPC backend."""
+        self._state_accessor.copy_from(self._state_geo)
+        # update the scene geometries, so that the new state can be read back before the next sim step
+        self._uipc_sim.world.retrieve()
 
     def _setup_uipc_mesh(self):
         if self.cfg.mesh_cfg is None:
@@ -190,7 +182,7 @@ class UipcRigidObject(UipcObject):
                 )
         else:
             mesh_gen = MeshGenerator(config=self.cfg.mesh_cfg)
-            if type(self.cfg.mesh_cfg) is TetMeshCfg:
+            if isinstance(self.cfg.mesh_cfg, (TetMeshCfg, VoxelTetMeshCfg)):
                 tet_points, tet_indices, surf_points, surf_indices = (
                     mesh_gen.generate_tet_mesh_for_prim(self._usd_geom_mesh)
                 )
@@ -204,10 +196,6 @@ class UipcRigidObject(UipcObject):
         scale = np.array(
             Gf.Vec3d(*(v.GetLength() for v in tf_world.ExtractRotationMatrix()))
         )
-
-        # workaround for bug with kinematic objects -> somehow mesh is scaled additionally/twice?
-        if self.cfg.constitution_cfg.kinematic:
-            scale = [1, 1, 1]
 
         scale_mat = np.array(
             [
@@ -240,7 +228,11 @@ class UipcRigidObject(UipcObject):
         t.translate(translation)
         t.rotate(Quaternion(np.array(rotation)))
 
-        trans_view[0] = np.array(tf_world).T.copy()
+        # the scale is already applied to the tet points -> body transform is rotation + translation only
+        # (a scaled transform would scale the mesh twice; for dynamic bodies the ABD energy then relaxes the scale)
+        body_tf = np.array(tf_world).T.copy()
+        body_tf[:3, :3] /= scale[None, :]
+        trans_view[0] = body_tf
 
         # uipc_mesh = self.uipc_meshes[0] #todo code properly cloned envs (i.e. for instanced objects?)
 
@@ -262,6 +254,15 @@ class UipcRigidObject(UipcObject):
 
         return uipc_mesh
 
+    def _sim_nodal_positions_w(self) -> np.ndarray:
+        """Current positions of all tet mesh vertices in world frame.
+
+        ABD geometry positions are stored in the body frame, the body pose is the instance transform.
+        """
+        geo = self._uipc_sim.scene.geometries().find(self.obj_id)[0].geometry()
+        tf = np.asarray(geo.transforms().view()[0]).reshape(4, 4)
+        return geo.positions().view().reshape(-1, 3) @ tf[:3, :3].T + tf[:3, 3]
+
     def _initialize_impl(self):
         # log information the uipc body
         omni.log.info(f"UIPC Rigid Body initialized at: {self.cfg.prim_path}.")
@@ -272,9 +273,7 @@ class UipcRigidObject(UipcObject):
         )
 
         # create buffers
-        self._data = UipcRigidObjectData(
-            self._uipc_sim, self, self.device
-        )  # container for data access
+        self._data = UipcRigidObjectData(self, self.device)  # container for data access
         self._create_buffers()
         # process configuration
         self._process_cfg()
@@ -297,8 +296,8 @@ class UipcRigidObject(UipcObject):
         )
         # tell the backend we need transform information
         self._state_geo.instances().create(builtin.transform, Matrix4x4.Zero())
-        # # also need velocity information
-        # self._state_geo.instances().create(builtin.velocity, Vector3.Zero())
+        # also need velocity information
+        self._state_geo.instances().create(builtin.velocity, Matrix4x4.Zero())
 
         #     # set information about rigid body into data
         #     self._data.body_names = self.body_names

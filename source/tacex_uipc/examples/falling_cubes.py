@@ -30,9 +30,6 @@ simulation_app.set_setting("/app/useFabricSceneDelegate", True)
 import pathlib
 
 import isaacsim.core.utils.prims as prims_utils
-from isaacsim.util.debug_draw import _debug_draw
-
-draw = _debug_draw.acquire_debug_draw_interface()
 
 import random
 
@@ -107,11 +104,11 @@ def main():
         ),
         mesh_cfg=mesh_cfg,
         # mesh_cfg=None,
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01),
         debug_vis=True,
         debug_deformation_vis=True,
     )
-    soft_obj = UipcDeformableObject(soft_cfg, uipc_sim)
+    soft_obj = UipcDeformableObject(soft_cfg)
 
     # spawn a ball instead
     # tet_ball_asset_path = pathlib.Path(__file__).parent.resolve() / "assets" / "ball.usd"
@@ -124,7 +121,7 @@ def main():
     #     debug_deformation_vis=True,
     #     debug_vis=True,
     # )
-    # soft_obj = UipcDeformableObject(soft_cfg, uipc_sim)
+    # soft_obj = UipcDeformableObject(soft_cfg)
 
     num_cubes = 0  # 3
     cubes = []
@@ -146,7 +143,7 @@ def main():
             uipc_obj_class = UipcRigidObject
         else:
             uipc_obj_cfg_class = UipcDeformableObjectCfg
-            constitution_cfg = UipcDeformableObjectCfg.StableNeoHookeanCfg()
+            constitution_cfg = UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01)
             uipc_obj_class = UipcDeformableObject
 
         cube_cfg = uipc_obj_cfg_class(
@@ -157,7 +154,7 @@ def main():
             mesh_cfg=None,
             debug_vis=True,
         )
-        cubeX = uipc_obj_class(cube_cfg, uipc_sim)
+        cubeX = uipc_obj_class(cube_cfg)
         cubes.append(cubeX)
 
     rot = (random.uniform(-1.0, 1.0), random.uniform(-1.0, 1.0), random.uniform(-1.0, 1.0), random.uniform(-1.0, 1.0))
@@ -170,7 +167,7 @@ def main():
         debug_vis=True,
         constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),
     )
-    rigid_cube = UipcRigidObject(rigid_cube_cfg, uipc_sim)
+    rigid_cube = UipcRigidObject(rigid_cube_cfg)
 
     # only after Isaac Sim got reset (= objects init), otherwise wold init is false
     # because _initialize_impl() of the object is called in the sim.reset() method
@@ -183,6 +180,7 @@ def main():
 
     # Now we are ready!
     print("[INFO]: Setup complete...")
+    print("Start the simulation by pressing play button twice.")
 
     step = 1
     start_uipc_test = False
@@ -228,13 +226,13 @@ def main():
             print("Reset simulation")
             if start_uipc_test:
                 soft_obj.write_nodal_pos_to_sim(soft_obj.data.default_nodal_state_w[:, :, :3])
-                rigid_cube.write_pose_to_sim(rigid_cube.data.default_root_state)
+                rigid_cube.write_root_pose_to_sim(rigid_cube.data.default_root_state)
 
                 # reset a random small cube
                 if num_cubes > 0:
                     small_cube_id = random.randint(0, num_cubes - 1)
                     if small_cube_id % 2 == 1:
-                        cubes[small_cube_id].write_pose_to_sim(cubes[small_cube_id].data.default_root_state)
+                        cubes[small_cube_id].write_root_pose_to_sim(cubes[small_cube_id].data.default_root_state)
                     else:
                         cubes[small_cube_id].write_nodal_pos_to_sim(
                             cubes[small_cube_id].data.default_nodal_state_w[:, :, :3]

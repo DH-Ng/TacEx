@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import numpy as np
 import torch
 from collections.abc import Sequence
@@ -29,11 +30,17 @@ class ManiSkillSimulator(GelSightSimulator):
     cfg: ManiSkillSimulatorCfg
 
     def __init__(self, sensor: GelSightSensor, cfg: ManiSkillSimulatorCfg):
-        self.gelpad_uipc: UipcObject = sensor.gelpad_obj
-
         super().__init__(sensor=sensor, cfg=cfg)
 
     def _initialize_impl(self):
+        # sensor looks up its gelpad (cfg.gelpad_prim_path) when it initializes
+        self.gelpad_uipc: UipcObject | None = self.sensor.gelpad_obj
+        if self.gelpad_uipc is None:
+            raise RuntimeError(
+                "ManiSkillSimulator needs the UIPC gelpad: set `gelpad_prim_path` in the GelSightSensorCfg or pass"
+                " `gelpad_obj` to the GelSightSensor."
+            )
+
         if self.cfg.device is None:
             # use same device as simulation
             self._device = self.sensor.device
@@ -52,6 +59,8 @@ class ManiSkillSimulator(GelSightSimulator):
         """
 
         self.camera = self.sensor.camera
+        # marker layout of the sensor cfg (e.g. detected on the real sensor), else a grid from the marker interval
+        markers = self.sensor.cfg.get_marker_positions(self.cfg.tactile_img_res)
         self.marker_motion_sim: FemBasedMarkerSim = FemBasedMarkerSim(
             self.gelpad_uipc,
             self.sensor,
@@ -59,37 +68,44 @@ class ManiSkillSimulator(GelSightSimulator):
             tactile_img_height=self.cfg.tactile_img_res[1],
             marker_interval_range=self.cfg.marker_interval_range,
             # normalize=True,
+            marker_positions=None if markers is None else markers[0],
         )
 
         self.marker_motion_sim._gen_marker_grid()
 
-        # create buffers
-        self.marker_data = torch.zeros(
-            (self.sensor._num_envs, 2, self.cfg.marker_params.num_markers, 2), device=self._device
-        )
-        """Marker flow data. Shape is [num_envs, 2, num_markers, 2]
-
-        dim=1: [initial, current] marker positions
-        dim=3: [x,y] values of the markers
-        """
-
         # for visualization of the markers
         self.patch_array_dict = copy.deepcopy(generate_patch_array())
 
+    def get_output_shape(self, data_type: str) -> tuple[int, ...]:
+        if data_type != "marker_motion":
+            return super().get_output_shape(data_type)
+        positions = self.marker_motion_sim.marker_positions
+        num_markers = self.cfg.marker_params.num_markers if positions is None else len(positions)
+        return (2, num_markers, 2)
+
     def marker_motion_simulation(self):
+        """Simulates the marker flow into the sensor's ``marker_motion`` buffer (num_envs, 2, num_markers, 2):
+        dim 1 = [initial, current] marker positions, last dim = [x, y]. Only env 0 so far."""
         # update camera data
         # self._ALL_INDICES = torch.arange(self.sensor._num_envs, device=self._device, dtype=torch.long)
         # self.camera._update_poses(self._ALL_INDICES) # doesnt update time sampled buffers
         marker_flow = self.marker_motion_sim.gen_marker_flow()
         # todo do it properly for multi env, currently marker flow has shape [2, num_markers, 2] and we want [num_envs, 2, num_markers, 2]
-        self.marker_data[0] = marker_flow
-        return self.marker_data
+        out = self._output_buffers["marker_motion"]
+        out[0] = marker_flow.to(out.device) if torch.is_tensor(marker_flow) else torch.as_tensor(marker_flow)
 
     def reset(self, env_ids: Sequence[int] | None = None):
         if env_ids is None:
             env_ids = range(self._num_envs)
         env_ids = torch.as_tensor(env_ids, dtype=torch.long, device=self._indentation_depth.device)
         self._indentation_depth[env_ids] = 0.0
+        # no-contact state: current marker positions = initial ones. Only env 0 is simulated so far; the initial
+        # positions come from the undeformed reference surface, independent of the (possibly not yet updated) camera
+        # pose. The other rows stay zero.
+        out = self._output_buffers.get("marker_motion")
+        if out is not None and bool((env_ids == 0).any()):
+            self.marker_motion_simulation()
+            out[0, 1] = out[0, 0]
         # self.init_marker_pos = (self.marker_motion_sim.init_marker_x_pos, self.marker_motion_sim.init_marker_y_pos)
 
     def _set_debug_vis_impl(self, debug_vis: bool):
@@ -116,20 +132,17 @@ class ManiSkillSimulator(GelSightSimulator):
                     self._debug_windows = {}
                     self._debug_img_providers = {}
 
-                # for drawing current marker world positions in Isaac GUI
-                try:
-                    from isaacsim.util.debug_draw import _debug_draw
+            # current marker world positions as spheres (own prims below /Visuals, not visible in depth images)
+            if getattr(self, "_draw", None) is None:
+                from tacex_uipc.utils import DebugDraw
 
-                    self._draw = _debug_draw.acquire_debug_draw_interface()
-                except ImportError:
-                    import warnings
-
-                    warnings.warn("_debug_draw failed to import", ImportWarning)
-                    self._draw = None
-                    print("Cannot import '_debug_draw' module.")
-
-        else:
-            pass
+                name = re.sub(r"[^A-Za-z0-9_]", "_", self.sensor.cfg.prim_path.strip("/"))
+                self._draw = DebugDraw(
+                    f"/Visuals/GelSight/{name}/fem_markers", point_radius=1.5e-4, color=(1.0, 0.0, 0.0)
+                )
+            self._draw.set_visibility(True)
+        elif getattr(self, "_draw", None) is not None:
+            self._draw.set_visibility(False)
 
     def _debug_vis_callback(self, event):
         if self.sensor._prim_view is None:
@@ -191,23 +204,17 @@ class ManiSkillSimulator(GelSightSimulator):
                     self._debug_windows.pop(str(i)).destroy()
                     self._debug_img_providers.pop(str(i)).destroy()
 
-        # draw marker world positions in the Isaac GUI
-        if self.sensor.cfg.debug_vis:
-            if not self.gelpad_uipc.uipc_sim.cfg.debug_vis:
-                self._draw.clear_points()
-                self._draw.clear_lines()
-
-            # draw markers in sim world
-            curr_marker_pts_3d = (
-                self.marker_motion_sim.transform_camera_to_world_frame(
-                    torch.tensor(self.marker_motion_sim.curr_marker_pts, device="cuda:0", dtype=torch.float32)
-                )
-                .cpu()
-                .numpy()
+        # draw marker world positions (no markers before the first marker simulation)
+        if (
+            self.sensor.cfg.debug_vis
+            and getattr(self, "_draw", None) is not None
+            and self.marker_motion_sim.curr_marker_pts is not None
+        ):
+            curr_marker_pts_3d = self.marker_motion_sim.transform_camera_to_world_frame(
+                # same device as the camera pose used for the transform
+                torch.tensor(self.marker_motion_sim.curr_marker_pts, device=self.camera.device, dtype=torch.float32)
             )
-            self._draw.draw_points(
-                curr_marker_pts_3d, [(255, 0, 0, 0.5)] * curr_marker_pts_3d.shape[0], [30] * curr_marker_pts_3d.shape[0]
-            )
+            self._draw.set_points(curr_marker_pts_3d.cpu().numpy())
 
     def _create_marker_img(self, marker_data):
         """Visualization of marker flow like in the original FOTS simulation.

@@ -41,40 +41,15 @@ def goal_quat_diff(
 
 
 def mean_marker_motion(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Mean (x,y) of the initial and current tactile marker displacements."""
+    """Mean position of the tactile markers without contact and currently, for the four sensors of the hand.
 
-    gsmini_ring: GelSightSensor = env.scene["gsmini_ring"]
-    marker_motion_data = gsmini_ring.data.output["marker_motion"]
-    x_mean_ring = torch.mean(marker_motion_data[:, :, :, 0], dim=2)
-    y_mean_ring = torch.mean(marker_motion_data[:, :, :, 1], dim=2)
-
-    gsmini_middle: GelSightSensor = env.scene["gsmini_middle"]
-    marker_motion_data = gsmini_middle.data.output["marker_motion"]
-    x_mean_middle = torch.mean(marker_motion_data[:, :, :, 0], dim=2)
-    y_mean_middle = torch.mean(marker_motion_data[:, :, :, 1], dim=2)
-
-    gsmini_index: GelSightSensor = env.scene["gsmini_index"]
-    marker_motion_data = gsmini_index.data.output["marker_motion"]
-    x_mean_index = torch.mean(marker_motion_data[:, :, :, 0], dim=2)
-    y_mean_index = torch.mean(marker_motion_data[:, :, :, 1], dim=2)
-
-    gsmini_thumb: GelSightSensor = env.scene["gsmini_thumb"]
-    marker_motion_data = gsmini_thumb.data.output["marker_motion"]
-    x_mean_thumb = torch.mean(marker_motion_data[:, :, :, 0], dim=2)
-    y_mean_thumb = torch.mean(marker_motion_data[:, :, :, 1], dim=2)
-
-    mean_curr_marker = torch.cat(
-        (
-            x_mean_ring,
-            y_mean_ring,
-            x_mean_middle,
-            y_mean_middle,
-            x_mean_index,
-            y_mean_index,
-            x_mean_thumb,
-            y_mean_thumb,
-        ),
-        dim=-1,
-    )
-
-    return mean_curr_marker
+    Returns:
+        (num_envs, 16): per sensor (ring, middle, index, thumb) [x initial, x current, y initial, y current], in
+        pixels. These are positions, not displacements.
+    """
+    means = []
+    for name in ("gsmini_ring", "gsmini_middle", "gsmini_index", "gsmini_thumb"):
+        sensor: GelSightSensor = env.scene[name]
+        # (num_envs, 2, num_markers, 2) -> mean over the markers, ordered [x, y] x [initial, current]
+        means.append(sensor.data.output["marker_motion"].mean(dim=2).transpose(1, 2).flatten(1))
+    return torch.cat(means, dim=-1)

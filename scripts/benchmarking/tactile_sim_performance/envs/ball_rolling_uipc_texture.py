@@ -21,15 +21,9 @@ from tacex_uipc import (
 from tacex_uipc.objects import UipcDeformableObject, UipcDeformableObjectCfg, UipcRigidObject, UipcRigidObjectCfg
 from tacex_uipc.utils import TetMeshCfg
 
-try:
-    from isaacsim.util.debug_draw import _debug_draw
+from tacex_uipc.utils import DebugDraw
 
-    draw = _debug_draw.acquire_debug_draw_interface()
-except ImportError:
-    import warnings
-
-    warnings.warn("_debug_draw failed to import", ImportWarning)
-    draw = None
+draw = DebugDraw("/Visuals/BallRollingUipcTexture")
 
 from .ball_rolling_physx_rigid import PhysXRigidEnv, PhysXRigidEnvCfg
 
@@ -83,7 +77,7 @@ class UipcTexturedEnvCfg(PhysXRigidEnvCfg):
             usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/ball_wood.usd",
         ),
         mesh_cfg=mesh_cfg,
-        constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),  # UipcObjectCfg.StableNeoHookeanCfg() #
+        constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),  # UipcDeformableObjectCfg.StableNeoHookeanCfg() #
     )
 
     robot: ArticulationCfg = FRANKA_PANDA_ARM_SINGLE_GSMINI_TEXTURED_HIGH_PD_UIPC_CFG.replace(
@@ -178,21 +172,20 @@ class UipcTexturedEnv(PhysXRigidEnv):
 
         # --- UIPC simulation setup ---
         # gelpad simulated via uipc
-        self._uipc_gelpad: UipcDeformableObject = UipcDeformableObject(self.cfg.gelpad_cfg, self.uipc_sim)
+        self._uipc_gelpad: UipcDeformableObject = UipcDeformableObject(self.cfg.gelpad_cfg)
         # set rigid object for attachment-constraint
         self._uipc_gelpad.constraint.isaaclab_rigid_object = self.scene.articulations["robot"]
 
-        self.object: UipcRigidObject = UipcRigidObject(self.cfg.ball, self.uipc_sim)
+        self.object: UipcRigidObject = UipcRigidObject(self.cfg.ball)
         self.scene.uipc_objects["object"] = self.object
 
     def _pre_physics_step(self, actions: torch.Tensor):
         # update movement pattern according to the ball position
         ball_pos = self.object.data.root_pos_w - self.scene.env_origins
 
-        draw.clear_points()
         points = ball_pos.cpu().numpy()
 
-        draw.draw_points(points, [(255, 0, 255, 0.5)] * points.shape[0], [30] * points.shape[0])
+        draw.set_points(points, colors=(1.0, 0.0, 1.0), sizes=1e-3)
 
         # change goal
         if (self.step_count + 1) % self.num_step_goal_change == 0:

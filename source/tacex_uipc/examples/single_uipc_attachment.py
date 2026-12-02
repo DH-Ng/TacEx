@@ -181,7 +181,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
             usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/ball_wood.usd",
         ),
         mesh_cfg=mesh_cfg,
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(youngs_modulus=0.01),
     )
 
     robot: ArticulationCfg = FRANKA_PANDA_ARM_SINGLE_GSMINI_HIGH_PD_UIPC_CFG.replace(
@@ -339,12 +339,11 @@ class BallRollingEnv(UipcRLEnv):
         # gelpad simulated via uipc
         self._uipc_gelpad = UipcDeformableObject(
             self.cfg.gelpad_cfg,
-            self.uipc_sim,
         )
         # set rigid object for attachment-constraint
         self._uipc_gelpad.constraint.isaaclab_rigid_object = self.scene.articulations["robot"]
 
-        self.ball = UipcDeformableObject(self.cfg.ball, self.uipc_sim)
+        self.ball = UipcDeformableObject(self.cfg.ball)
 
     # MARK: pre-physics step calls
 

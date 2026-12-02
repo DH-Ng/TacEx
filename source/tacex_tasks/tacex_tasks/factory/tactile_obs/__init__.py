@@ -1,6 +1,20 @@
 import gymnasium as gym
 
 from .. import agents
+from .factory_tactile_depth_env import FactoryTactileDepthEnv
+from .factory_tactile_depth_env_cfg import (
+    FactoryTaskGearMeshTactileDepthCfg,
+    FactoryTaskNutThreadTactileDepthCfg,
+    FactoryTaskPegInsertTactileDepthCfg,
+    FactoryTaskPegInsertTactileDepthPlayCfg,
+)
+from .factory_tactile_depth_single_sensor_env import FactoryTactileDepthSingleEnv
+from .factory_tactile_depth_single_sensor_env_cfg import (
+    FactoryTaskGearMeshTactileDepthSingleCfg,
+    FactoryTaskNutThreadTactileDepthSingleCfg,
+    FactoryTaskPegInsertTactileDepthSingleCfg,
+    FactoryTaskPegInsertTactileDepthSinglePlayCfg,
+)
 from .factory_tactile_env import FactoryTactileEnv
 from .factory_tactile_env_cfg import (
     FactoryTaskGearMeshTactileCfg,
@@ -8,7 +22,6 @@ from .factory_tactile_env_cfg import (
     FactoryTaskPegInsertTactileCfg,
     FactoryTaskPegInsertTactilePlayCfg,
 )
-
 from .factory_tactile_single_sensor_env import FactoryTactileSingleEnv
 from .factory_tactile_single_sensor_env_cfg import (
     FactoryTaskGearMeshTactileSingleCfg,
@@ -86,3 +99,43 @@ gym.register(
         "rl_games_cfg_entry_point": f"{agents.__name__}:rl_games_ppo_tactile_cfg.yaml",
     },
 )
+
+# --- Contact depth/mask envs (use env.tactile_mode=mask for masks)
+# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-PegInsert-Direct-TactileDepth-v0 --num_envs 128 --enable_cameras agent.params.config.full_experiment_name=peg_insert_tactile_depth
+for task_name, env_cfg, agent_cfg in (
+    ("PegInsert-Direct-TactileDepth", FactoryTaskPegInsertTactileDepthCfg, "rl_games_ppo_tactile_cfg"),
+    ("PegInsert-Direct-TactileDepth-Play", FactoryTaskPegInsertTactileDepthPlayCfg, "rl_games_ppo_tactile_cfg"),
+    ("GearInsert-Direct-TactileDepth", FactoryTaskGearMeshTactileDepthCfg, "rl_games_ppo_tactile_cfg"),
+    ("NutThread-Direct-TactileDepth", FactoryTaskNutThreadTactileDepthCfg, "rl_games_ppo_tactile_nut_cfg"),
+):
+    gym.register(
+        id=f"TacEx-Factory-{task_name}-v0",
+        entry_point=f"{__name__}.factory_tactile_depth_env:FactoryTactileDepthEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": env_cfg,
+            "rl_games_cfg_entry_point": f"{agents.__name__}:{agent_cfg}.yaml",
+        },
+    )
+
+# --- Contact depth/mask envs with the right sensor only
+# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-PegInsert-Direct-TactileDepth-Single-v0 --num_envs 128 --enable_cameras agent.params.config.full_experiment_name=peg_insert_tactile_depth_single
+for task_name, env_cfg, agent_cfg in (
+    ("PegInsert-Direct-TactileDepth-Single", FactoryTaskPegInsertTactileDepthSingleCfg, "rl_games_ppo_tactile_cfg"),
+    (
+        "PegInsert-Direct-TactileDepth-Single-Play",
+        FactoryTaskPegInsertTactileDepthSinglePlayCfg,
+        "rl_games_ppo_tactile_cfg",
+    ),
+    ("GearInsert-Direct-TactileDepth-Single", FactoryTaskGearMeshTactileDepthSingleCfg, "rl_games_ppo_tactile_cfg"),
+    ("NutThread-Direct-TactileDepth-Single", FactoryTaskNutThreadTactileDepthSingleCfg, "rl_games_ppo_tactile_nut_cfg"),
+):
+    gym.register(
+        id=f"TacEx-Factory-{task_name}-v0",
+        entry_point=f"{__name__}.factory_tactile_depth_single_sensor_env:FactoryTactileDepthSingleEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": env_cfg,
+            "rl_games_cfg_entry_point": f"{agents.__name__}:{agent_cfg}.yaml",
+        },
+    )

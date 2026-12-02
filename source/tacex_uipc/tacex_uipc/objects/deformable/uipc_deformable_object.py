@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import torch
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 import weakref
@@ -11,16 +12,8 @@ import usdrt
 import usdrt.UsdGeom
 from pxr import UsdGeom, Sdf
 
-try:
-    from isaacsim.util.debug_draw import _debug_draw
 
-    draw = _debug_draw.acquire_debug_draw_interface()
-except ImportError:
-    import warnings
-
-    warnings.warn("_debug_draw failed to import", ImportWarning)
-    draw = None
-
+import hashlib
 import numpy as np
 
 import warp as wp
@@ -40,15 +33,19 @@ from uipc.unit import MPa
 wp.init()
 
 
-from tacex_uipc.utils import MeshGenerator, TetMeshCfg, ContactInfo
+from tacex_uipc.utils import ContactInfo, DebugDraw, MeshGenerator, TetMeshCfg, VoxelTetMeshCfg
 from tacex_uipc.utils.create_deformation_vis_material import (
-    create_deform_vis_material,
     add_deform_primvar,
-    compute_residuals_and_magnitudes,
+    create_deform_vis_material,
 )
-from tacex_uipc.utils import TACEX_UIPC_UTILS_DIR
+from tacex_uipc.utils.deformation_values import compute_residuals_and_magnitudes, normalize_deform_values
+import isaaclab.sim as sim_utils
+from tacex_uipc.utils.create_surf_triangle_vis_material import add_barycentric_primvar
+from tacex_uipc.utils.voxel_tet_mesh import boundary_faces
+from tacex_uipc.utils.elastic_field import StableNeoHookeanField
 # from tacex_assets import TACEX_ASSETS_DATA_DIR cannot import things from tacex_assets, otherwise circular import problem
 
+from ..constraints import UipcIsaacAttachments
 from ..uipc_object import UipcObject
 from .uipc_deformable_object_data import UipcDeformableObjectData
 
@@ -67,24 +64,18 @@ class UipcDeformableObject(UipcObject):
     cfg: UipcDeformableObjectCfg
     """Configuration instance for the rigid object."""
 
-    def __init__(self, cfg: UipcDeformableObjectCfg, uipc_sim: UipcSim):
+    def __init__(self, cfg: UipcDeformableObjectCfg):
         """Initialize the uipc object.
 
         Args:
             cfg: A configuration instance.
         """
-        super().__init__(cfg, uipc_sim)
+        super().__init__(cfg)
 
+        self._elastic_field: StableNeoHookeanField | None = None
+        self.rest_points: np.ndarray | None = None
         if self.cfg.debug_deformation_vis:
-            add_deform_primvar(self._usd_geom_mesh)
-            usd_mesh_path = str(self._usd_geom_mesh.GetPath())
-            fabric_prim = self.stage.GetPrimAtPath(usdrt.Sdf.Path(usd_mesh_path))
-            mat_path = "/World/Materials/DeformationVisMat"
-            create_deform_vis_material(mat_path, ramp_img_path=f"{TACEX_UIPC_UTILS_DIR}/color_ramp.png")
-
-            # bind material with fabric
-            rel = fabric_prim.GetRelationship(usdrt.UsdShade.Tokens.materialBinding)
-            rel.SetTargets([mat_path])
+            self._setup_deformation_vis()
 
     """
     Properties
@@ -129,17 +120,18 @@ class UipcDeformableObject(UipcObject):
 
         # take current pos for rest_points_pos for debug vis:
         if self.cfg.debug_deformation_vis:
-            fabric_prim = self.stage.GetPrimAtPath(usdrt.Sdf.Path(str(self._usd_geom_mesh.GetPath())))
+            self._deform_running_max = 0.0
+            fabric_prim = self.fabric_prim
             self.rest_points = np.array(fabric_prim.GetAttribute("points").Get())
 
             # make sure that primvar interpolation is vertex - need to set it explicitly for the usdrt prim!
-            usdrt.UsdGeom.PrimvarsAPI(fabric_prim).GetPrimvar("deformValue").SetInterpolation(
-                usdrt.UsdGeom.Tokens.vertex
+            vis_cfg = self.cfg.deformation_vis_cfg
+            primvars = usdrt.UsdGeom.PrimvarsAPI(fabric_prim)
+            primvars.GetPrimvar(vis_cfg.primvar_name).SetInterpolation(
+                usdrt.UsdGeom.Tokens.uniform if vis_cfg.energy_location == "tet" else usdrt.UsdGeom.Tokens.vertex
             )
-
-            # # for exporting energy of normal contact
-            # self._csf: ContactSystemFeature = self._uipc_sim.world.features().find(ContactSystemFeature)
-            # self._normal_energy = Geometry()
+            if self._deform_edges:
+                primvars.GetPrimvar("baryCoord").SetInterpolation(usdrt.UsdGeom.Tokens.faceVarying)
 
     def write_data_to_sim(self):
         pass
@@ -167,54 +159,45 @@ class UipcDeformableObject(UipcObject):
     #     self.write_nodal_velocity_to_sim(nodal_state[..., 3:], env_ids=env_ids)
 
     def write_nodal_pos_to_sim(self, nodal_pos: torch.Tensor, env_ids: Sequence[int] | None = None):
-        """Set the nodal positions over selected environment indices into the simulation.
+        """Set the nodal positions of the simulation mesh into the UIPC simulation.
 
-        The nodal position comprises of individual nodal positions of the simulation mesh for the deformable body.
-        The positions are in the simulation frame.
+        The velocities are not changed. When teleporting the object, also reset them with
+        :meth:`write_nodal_velocity_to_sim`.
 
         Args:
-            nodal_pos: Nodal positions in simulation frame.
-                Shape is (len(env_ids), max_sim_vertices_per_body, 3).
-            env_ids: Environment indices. If None, then all indices are used.
+            nodal_pos: Nodal positions in simulation world frame. Shape is (num_instances, num_vertices, 3).
+            env_ids: Ignored (single instance only).
         """
-        # resolve all indices
-        # physx_env_ids = env_ids
-        # if env_ids is None:
-        #     env_ids = slice(None)
-        #     physx_env_ids = self._ALL_INDICES
+        self._write_vertex_attribute(builtin.position, nodal_pos)
 
-        # # note: we need to do this here since tensors are not set into simulation until step.
-        # # set into internal buffers
-        # self._data.nodal_pos_w[env_ids] = nodal_pos.clone()
-        # # set into simulation
-        # self.root_physx_view.set_sim_nodal_positions(self._data.nodal_pos_w, indices=physx_env_ids)
+    def write_nodal_velocity_to_sim(self, nodal_vel: torch.Tensor, env_ids: Sequence[int] | None = None):
+        """Set the nodal velocities of the simulation mesh into the UIPC simulation.
 
-        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
-        view(self._state_geo.positions())[:] = nodal_pos.reshape(-1, 3, self.num_instances).cpu().numpy()
-        self._state_accessor.copy_from(self._state_geo)  # Copy modified data back to backend
+        Args:
+            nodal_vel: Nodal velocities in simulation world frame. Shape is (num_instances, num_vertices, 3).
+            env_ids: Ignored (single instance only).
+        """
+        self._write_vertex_attribute(builtin.velocity, nodal_vel)
 
-    # def write_nodal_velocity_to_sim(self, nodal_vel: torch.Tensor, env_ids: Sequence[int] | None = None):
-    #     """Set the nodal velocity over selected environment indices into the simulation.
+    def write_default_state_to_sim(self):
+        """Teleports the object to its default shape with zero velocity.
 
-    #     The nodal velocity comprises of individual nodal velocities of the simulation mesh for the deformable
-    #     body. Since these are nodes, the velocity only has a translational component. The velocities are in the
-    #     simulation frame.
+        An object attached to an Isaac body (see :class:`UipcIsaacAttachments` and
+        :class:`UipcIsaacCarrierAttachments`) is placed relative to the *current* pose of that body. A carrier of the
+        latter is teleported along. Hence, call this method *after* writing the reset joint state/pose of the body and before
+        the next simulation step. Other objects are placed at :attr:`default_nodal_state_w`.
 
-    #     Args:
-    #         nodal_vel: Nodal velocities in simulation frame.
-    #             Shape is (len(env_ids), max_sim_vertices_per_body, 3).
-    #         env_ids: Environment indices. If None, then all indices are used.
-    #     """
-    #     # resolve all indices
-    #     physx_env_ids = env_ids
-    #     if env_ids is None:
-    #         env_ids = slice(None)
-    #         physx_env_ids = self._ALL_INDICES
-    #     # note: we need to do this here since tensors are not set into simulation until step.
-    #     # set into internal buffers
-    #     self._data.nodal_vel_w[env_ids] = nodal_vel.clone()
-    #     # set into simulation
-    #     self.root_physx_view.set_sim_nodal_velocities(self._data.nodal_vel_w, indices=physx_env_ids)
+        Note: the object is teleported, i.e. no collision detection happens. It must not intersect other objects.
+        """
+        if self.carrier_attachment is not None:
+            default_nodal_pos = self.default_nodal_state_w[0, :, :3]
+            nodal_pos = self.carrier_attachment.write_default_state_to_sim(default_nodal_pos)[None]
+        elif isinstance(self.constraint, UipcIsaacAttachments):
+            nodal_pos = self.constraint.compute_default_nodal_pos_w(self.default_nodal_state_w[0, :, :3])[None]
+        else:
+            nodal_pos = self.default_nodal_state_w[..., :3]
+        self.write_nodal_pos_to_sim(nodal_pos)
+        self.write_nodal_velocity_to_sim(torch.zeros_like(nodal_pos))
 
     def write_nodal_kinematic_target_to_sim(self, targets: torch.Tensor, env_ids: Sequence[int] | None = None):
         """Set the kinematic targets of the simulation mesh for the deformable bodies indicated by the indices.
@@ -263,6 +246,18 @@ class UipcDeformableObject(UipcObject):
     Internal helper.
     """
 
+    def _write_vertex_attribute(self, name: str, values: torch.Tensor):
+        """Writes a per-vertex state attribute (position or velocity) into the UIPC backend."""
+        self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
+        attribute = self._state_geo.vertices().find(name)
+        view(attribute)[:] = values.reshape(-1, 3, 1).cpu().numpy()
+        self._state_accessor.copy_from(self._state_geo)  # Copy modified data back to backend
+        # update the scene geometries, so that the new state can be read back before the next sim step
+        self._uipc_sim.world.retrieve()
+        # invalidate the lazy data buffers
+        self._data._nodal_pos_w.timestamp = -1.0
+        self._data._surf_nodal_pos_w.timestamp = -1.0
+
     def _setup_uipc_mesh(self) -> SimplicialComplex:
         # Load precomputed mesh data from USD prim.
         if self.cfg.mesh_cfg is None:
@@ -280,7 +275,7 @@ class UipcDeformableObject(UipcObject):
                 )
         else:
             mesh_gen = MeshGenerator(config=self.cfg.mesh_cfg)
-            if type(self.cfg.mesh_cfg) is TetMeshCfg:
+            if isinstance(self.cfg.mesh_cfg, (TetMeshCfg, VoxelTetMeshCfg)):
                 tet_points, tet_indices, surf_points, surf_indices = mesh_gen.generate_tet_mesh_for_prim(
                     self._usd_geom_mesh
                 )
@@ -332,7 +327,7 @@ class UipcDeformableObject(UipcObject):
             FiniteElementStateAccessorFeature
         )
         # create buffers
-        self._data = UipcDeformableObjectData(self._uipc_sim, self, self.device)  # container for data access
+        self._data = UipcDeformableObjectData(self, self.device)  # container for data access
         self._create_buffers()
 
         # process configuration
@@ -359,6 +354,7 @@ class UipcDeformableObject(UipcObject):
         self._state_geo.vertices().create(
             builtin.position, Vector3.Zero()
         )  # tell the backend we need position information
+        self._state_geo.vertices().create(builtin.velocity, Vector3.Zero())  # same for the velocity
 
         # self._data._nodal_pos_w = torch.zeros(self.num_instances, self._vertex_count)
 
@@ -389,6 +385,11 @@ class UipcDeformableObject(UipcObject):
         default_root_state = torch.tensor(default_root_state, dtype=torch.float, device=self.device)
         # self._data.default_root_state = default_root_state.repeat(self.num_instances, 1)
 
+    def _sim_nodal_positions_w(self) -> np.ndarray:
+        """Current positions of all tet mesh vertices in world frame (FEM positions are stored in world frame)."""
+        geo_slot, _ = self._uipc_sim.scene.geometries().find(self.obj_id)
+        return geo_slot.geometry().positions().view().reshape(-1, 3)
+
     """
     Internal simulation callbacks.
     """
@@ -401,81 +402,202 @@ class UipcDeformableObject(UipcObject):
         self._physics_sim_view = None
         self._root_physx_view = None
 
-    # for debug vis of deformation
-    def _update_deformValue_with_position_displacement(self, normalize=True):
-        """Updates the "deformValue" primvar with the displacements of the nodal positions from the object center.
+    """
+    Deformation visualization.
+    """
 
-        Object center is computed by taking the mean of all nodal positions.
+    def _setup_deformation_vis(self):
+        """Creates the deformation vis material + primvar and the data for computing the elastic quantities."""
+        vis_cfg = self.cfg.deformation_vis_cfg
+        if vis_cfg.quantity not in ("energy", "force", "displacement"):
+            raise ValueError(
+                f"Unknown deformation vis quantity '{vis_cfg.quantity}'. Options: 'energy', 'force', 'displacement'."
+            )
 
-        -> Does not work, since our object moves and method here is not rotation invariant
-        Args:
-            normalize: Defaults to True.
+        if vis_cfg.energy_location not in ("vertex", "tet"):
+            raise ValueError(f"Unknown energy_location '{vis_cfg.energy_location}'. Options: 'vertex', 'tet'.")
+        per_tet = vis_cfg.energy_location == "tet"
+        if per_tet and (vis_cfg.quantity != "energy" or self.cfg.render_mesh_cfg is not None):
+            raise ValueError("energy_location='tet' needs quantity='energy' and no separate render mesh.")
+        interpolation = UsdGeom.Tokens.uniform if per_tet else UsdGeom.Tokens.vertex
+        add_deform_primvar(self._render_geom_mesh, primvar_name=vis_cfg.primvar_name, interpolation=interpolation)
+
+        self._deform_edges = vis_cfg.show_edges
+        if self._deform_edges:
+            counts = self._render_geom_mesh.GetFaceVertexCountsAttr().Get()
+            if counts is None or any(count != 3 for count in counts):
+                omni.log.warn(f"{self.cfg.prim_path}: show_edges needs a triangle render mesh, edges are not shown.")
+                self._deform_edges = False
+            else:
+                add_barycentric_primvar(self._render_geom_mesh, primvar_name="baryCoord")
+
+        # one material per combination of settings
+        settings = (vis_cfg.primvar_name, vis_cfg.colormap, vis_cfg.unlit, vis_cfg.over_range_color, self._deform_edges)
+        suffix = hashlib.sha1(repr(settings).encode()).hexdigest()[:8]
+        material_path = f"{vis_cfg.material_path}_{vis_cfg.colormap}_{suffix}"
+        stage = omni.usd.get_context().get_stage()
+        if not stage.GetPrimAtPath(material_path).IsValid():
+            create_deform_vis_material(
+                material_path,
+                primvar_name=vis_cfg.primvar_name,
+                colormap=vis_cfg.colormap,
+                unlit=vis_cfg.unlit,
+                over_range_color=vis_cfg.over_range_color,
+                edge_primvar_name="baryCoord" if self._deform_edges else None,
+            )
+
+        # bind material with fabric
+        rel = self.fabric_prim.GetRelationship(usdrt.UsdShade.Tokens.materialBinding)
+        rel.SetTargets([material_path])
+
+        self._deform_running_max = 0.0
+        self.deformation_vis_range: tuple[float, float] | None = None
+        """Values at the start and the end of the color map in the last deformation vis update."""
+        self._color_bar = None
+        sim = sim_utils.SimulationContext.instance()
+        if vis_cfg.show_color_bar and sim is not None and sim.has_gui():
+            from tacex_uipc.utils.deformation_color_bar import DeformationColorBarWindow
+
+            self._color_bar = DeformationColorBarWindow(
+                f"Deformation: {self.cfg.prim_path}", vis_cfg.colormap, vis_cfg.over_range_color
+            )
+
+        # topology of the simulation mesh: tets and the tet vertices that form the simulation surface.
+        # `extract_surface` keeps the vertices with `is_surf` in ascending order -> same order as the surface points
+        uipc_mesh = self.uipc_meshes[0]
+        is_surf = np.asarray(uipc_mesh.vertices().find(builtin.is_surf).view()).reshape(-1)
+        self._surf_vertex_ids = np.flatnonzero(is_surf)
+        tets = np.asarray(uipc_mesh.tetrahedra().topo().view()).reshape(-1, 4)
+        rest_points = np.asarray(uipc_mesh.positions().view()).reshape(-1, 3)
+
+        constitution_cfg = self.cfg.constitution_cfg
+        self._elastic_field = StableNeoHookeanField(
+            rest_points,
+            tets,
+            youngs_modulus=constitution_cfg.youngs_modulus * MPa,
+            poisson_rate=constitution_cfg.poisson_rate,
+            device=self._uipc_sim.cfg.device if torch.cuda.is_available() else "cpu",
+        )
+        self._surf_vertex_ids_t = torch.as_tensor(self._surf_vertex_ids, device=self._elastic_field.device)
+        self._bbox_diag = float(np.linalg.norm(np.ptp(rest_points, axis=0)))
+        if per_tet:
+            # tet of every surface triangle (same order as the faces of the render mesh)
+            faces, tet_ids = boundary_faces(tets, return_tet_ids=True)
+            tet_of_face = {tuple(face): tet for face, tet in zip(np.sort(faces, axis=1).tolist(), tet_ids.tolist())}
+            surf_faces = np.sort(self._surf_vertex_ids[self.sim_surf_triangles], axis=1).tolist()
+            self._surf_tri_tet_ids = torch.as_tensor(
+                [tet_of_face[tuple(face)] for face in surf_faces], device=self._elastic_field.device
+            )
+
+        self.elastic_state = None
+        """Elastic quantities of the last deformation vis update (:class:`ElasticState`), None for "displacement"."""
+
+    def compute_elastic_state(self):
+        """Computes elastic strain energy (density) and elastic nodal forces of the current simulation state.
+
+        Requires ``debug_deformation_vis``.
+
+        Returns:
+            :class:`~tacex_uipc.utils.create_deformation_vis_material.ElasticState` for all tet mesh vertices.
         """
-        # points_pos = self.geo_slot_list[0].geometry().positions().view()[self.surface_points_idx, :, 0]
-        # points_pos = points_pos - np.mean(points_pos, axis=0)
+        if self._elastic_field is None:
+            raise RuntimeError(f"Deformation vis is not enabled for {self.cfg.prim_path} (`debug_deformation_vis`).")
+        return self._elastic_field.compute(self._sim_nodal_positions_w())
 
-        fabric_prim = self.stage.GetPrimAtPath(usdrt.Sdf.Path(str(self._usd_geom_mesh.GetPath())))
-        points_pos = np.array(fabric_prim.GetAttribute("points").Get())
+    def update_deformation_vis(self, surf_points_w: np.ndarray, render_points_w: np.ndarray):
+        """Updates the deformation vis primvar of the render mesh (and the force arrows).
 
-        # compute displacement delta
-        residuals, mags, rest_points_aligned = compute_residuals_and_magnitudes(self.rest_points, points_pos)
+        Called by :meth:`UipcSim.update_render_meshes` after the render mesh points were updated.
 
-        # # draw current points vs. aligned rest points for debugging purposes
-        # draw.clear_points()
-        # # draw current mesh points
-        # draw.draw_points(points_pos, [(0, 255, 0, 0.5)] * points_pos.shape[0], [50] * points_pos.shape[0])
-        # draw.draw_points([np.mean(points_pos, axis=0)], [(0, 255, 0, 1.0)], [50])
-        # # draw the transformed rest point pos
-        # draw.draw_points(
-        #     rest_points_aligned,
-        #     [(255, 0, 255, 0.5)] * rest_points_aligned.shape[0],
-        #     [30] * rest_points_aligned.shape[0],
-        # )
-        # draw.draw_points([np.mean(rest_points_aligned, axis=0)], [(255, 0, 255, 1.0, 0)], [30])
+        Args:
+            surf_points_w: Current simulation surface vertex positions in world frame.
+            render_points_w: Current render mesh vertex positions in world frame.
+        """
+        if self._elastic_field is None:
+            return
+        vis_cfg = self.cfg.deformation_vis_cfg
 
-        # scale magnitudes for better vis
-        mags *= 5
-
-        # normalize = True
-        # if normalize:  # TODO improve normalization and make max/min user configurable
-        #     # normalize to [0,1]
-        #     mags_min = np.min(mags)
-        #     mags_max = np.max(mags)
-        #     if mags_max == mags_min:
-        #         mags = np.zeros_like(mags)
-        #     else:
-        #         mags = (mags - mags_min) / (mags_max - mags_min)
-        # write into primvar
-        UsdGeom.PrimvarsAPI(self._usd_geom_mesh).GetPrimvar("deformValue").Set(mags)
-
-    def _update_deformValue_with_normal_energy(self, normalize=True):
-        # retrieve normal energy from simulation via ContactSystemFeature
-        self._csf.contact_energy("PP+N", self._normal_energy)  # point-point
-        energy = self._normal_energy.instances().find("energy").view()
-
-        if energy.shape[0] != 0:
-            if normalize:
-                # normalize to [0,1]
-                rng = np.max(energy) - np.min(energy)
-                if rng != 0:
-                    mags = (energy - np.min(energy)) / rng
+        if vis_cfg.quantity == "displacement":
+            # displacement after rigid alignment (Kabsch) of the render mesh
+            render_points_w = np.asarray(render_points_w, dtype=np.float64).reshape(-1, 3)
+            if getattr(self, "rest_points", None) is None:
+                self.rest_points = render_points_w.copy()
+            _, mags, _ = compute_residuals_and_magnitudes(self.rest_points, render_points_w)
+            render_values = torch.as_tensor(mags)
+            self.elastic_state = None
         else:
-            mags = np.zeros_like(np.array(self._usd_geom_mesh.GetPrim().GetAttribute("points").Get()))
+            self.elastic_state = self.compute_elastic_state()
+            if vis_cfg.energy_location == "tet":
+                render_values = self.elastic_state.tet_energy_density[self._surf_tri_tet_ids].clamp_min(0.0)
+            else:
+                if vis_cfg.quantity == "energy":
+                    sim_values = self.elastic_state.energy_density
+                else:
+                    sim_values = self.elastic_state.forces.norm(dim=-1)
+                render_values = self._sim_values_to_render_vertices(sim_values)
 
-        # write into primvar
-        self._usd_geom_mesh.GetPrim().GetAttribute("primvars:deformValue").Set(mags)
+        floor = vis_cfg.auto_range_floor
+        if floor is None:
+            floor = {"energy": 1e-3, "force": 1e-6, "displacement": 1e-6}[vis_cfg.quantity]
+        value_range = vis_cfg.value_range
+        if value_range is None:
+            current = float(render_values.max()) if render_values.numel() else 0.0
+            if vis_cfg.auto_range == "running":
+                self._deform_running_max = current = max(current, self._deform_running_max)
+            value_range = (0.0, max(current, floor))
+        self.deformation_vis_range = value_range
+        normalized = normalize_deform_values(
+            render_values,
+            value_range=value_range,
+            log_scale=vis_cfg.log_scale,
+            log_decades=vis_cfg.log_decades,
+            # values above 1 are shown in the over range color
+            clip_max=1.0 if vis_cfg.over_range_color is None else 2.0,
+        )
+        if self._color_bar is not None:
+            unit = {"energy": "Pa", "force": "N", "displacement": "m"}[vis_cfg.quantity]
+            self._color_bar.bar.update(
+                f"{vis_cfg.quantity} [{unit}]",
+                value_range[1],
+                value_range[0],
+                log_scale=vis_cfg.log_scale,
+                log_decades=vis_cfg.log_decades,
+            )
+        UsdGeom.PrimvarsAPI(self._render_geom_mesh).GetPrimvar(vis_cfg.primvar_name).Set(
+            normalized.to(torch.float32).cpu().numpy()
+        )
 
-    def _set_debug_vis_impl(self, debug_vis: bool):
-        pass
+        if vis_cfg.draw_force_arrows:
+            self._draw_force_arrows(surf_points_w)
 
-        # # if debug_vis is false, we need to create a subscriber for the post update event here
-        # if self._debug_vis_handle is None:
-        #     app_interface = omni.kit.app.get_app_interface()
-        #     self._debug_vis_handle = app_interface.get_post_update_event_stream().create_subscription_to_pop(
-        #         lambda event, obj=weakref.proxy(self): obj._debug_vis_callback(event)
-        #     )
+    def _sim_values_to_render_vertices(self, sim_values: torch.Tensor) -> torch.Tensor:
+        """Maps per tet vertex values onto the render mesh vertices."""
+        if self._render_mapper is None:
+            # render mesh == simulation surface
+            return sim_values[self._surf_vertex_ids_t]
+        if self._render_mapper.method == "surface":
+            sim_values = sim_values[self._surf_vertex_ids_t]
+        return self._render_mapper.interpolate(sim_values)
 
-    def _debug_vis_callback(self, event):
-        if self.cfg.debug_deformation_vis and self._data.surf_nodal_pos_w is not None:
-            self._update_deformValue_with_position_displacement(normalize=False)
-            # self._update_deformValue_with_normal_energy(normalize=False)
+    def _draw_force_arrows(self, surf_points_w: np.ndarray):
+        """Draws the elastic forces of the simulation surface vertices as lines (own :class:`DebugDraw`)."""
+        if self.elastic_state is None:
+            self.elastic_state = self.compute_elastic_state()
+        vis_cfg = self.cfg.deformation_vis_cfg
+        forces = self.elastic_state.forces[self._surf_vertex_ids_t].cpu().numpy()
+        mags = np.linalg.norm(forces, axis=1)
+        max_mag = float(mags.max()) if mags.size else 0.0
+        if getattr(self, "_force_draw", None) is None:
+            name = re.sub(r"[^A-Za-z0-9_]", "_", self.cfg.prim_path.strip("/"))
+            self._force_draw = DebugDraw(f"/Visuals/UipcForces/{name}")
+        if max_mag <= 0.0:
+            self._force_draw.set_lines(np.zeros((0, 3)), np.zeros((0, 3)))  # no forces -> no arrows
+            return
+        mask = mags >= vis_cfg.force_arrow_min_ratio * max_mag
+        scale = vis_cfg.force_arrow_scale
+        if scale is None:
+            scale = 0.1 * self._bbox_diag / max_mag
+        starts = np.asarray(surf_points_w, dtype=np.float64)[mask]
+        ends = starts + scale * forces[mask]
+        width = vis_cfg.force_arrow_width if vis_cfg.force_arrow_width is not None else 3e-3 * self._bbox_diag
+        self._force_draw.set_lines(starts, ends, colors=vis_cfg.force_arrow_color, sizes=width)

@@ -1,22 +1,23 @@
 from __future__ import annotations
 
+import logging
 import numpy as np
 import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
-import logging
 
 import cv2
+import isaacsim.core.utils.prims as prims_utils
 import omni.kit.commands
 import omni.usd
-import isaacsim.core.utils.prims as prims_utils
 from pxr import Sdf
 
-from isaaclab.sensors import SensorBase, TiledCamera, TiledCameraCfg
 import isaaclab.sim as sim_utils
+from isaaclab.sensors import SensorBase, TiledCamera, TiledCameraCfg
 from isaaclab.sim.views import XformPrimView
 
 from .gelsight_sensor_data import GelSightSensorData
+from .latency import FrameDelayBuffer
 from .simulation_approaches.gelsight_simulator import GelSightSimulator
 
 # from torchvision.transforms import v2
@@ -28,8 +29,16 @@ from .simulation_approaches.gelsight_simulator import GelSightSimulator
 
 if TYPE_CHECKING:
     from .gelsight_sensor_cfg import GelSightSensorCfg
+    from .simulation_approaches.gelsight_simulator_cfg import GelSightSimulatorCfg
 
 logger = logging.getLogger(__name__)
+
+
+FORCE_FIELD_OUTPUTS = ("force_field", "force_field_image", "marker_force")
+"""Data types produced by the force field simulator."""
+
+CONTACT_OUTPUTS = ("contact_depth", "contact_mask")
+"""Data types produced by the contact simulator."""
 
 
 class GelSightSensor(SensorBase):
@@ -38,6 +47,7 @@ class GelSightSensor(SensorBase):
     def __init__(self, cfg: GelSightSensorCfg, gelpad_obj=None) -> None:
         # initialize base class
         super().__init__(cfg)
+        self._check_gel_geometry()
 
         self._prim_view = None
 
@@ -50,8 +60,10 @@ class GelSightSensor(SensorBase):
         self._indentation_depth: torch.tensor = None
 
         # simulation approaches for simulating GelSight sensor output
-        self.optical_simulator: GelSightSimulator = None
-        self.marker_motion_simulator: GelSightSimulator = None
+        self.optical_simulator: GelSightSimulator | None = None
+        self.marker_motion_simulator: GelSightSimulator | None = None
+        self.force_field_simulator: GelSightSimulator | None = None
+        self.contact_simulator: GelSightSimulator | None = None
         self.compute_indentation_depth_func = None
 
         # Create empty variables for storing output data
@@ -62,24 +74,11 @@ class GelSightSensor(SensorBase):
         self._is_spawned = False
 
         # initialize classes for GelSight simulation approaches for simulating GelSight sensor output
-        if self.cfg.optical_sim_cfg is not None:
-            # initialize class we set in the cfg class of the sim approach
-            self.optical_simulator = self.cfg.optical_sim_cfg.simulation_approach_class(
-                sensor=self,
-                cfg=self.cfg.optical_sim_cfg,
-            )
-
-        if self.cfg.marker_motion_sim_cfg is not None:
-            if (self.optical_simulator is not None) and (
-                self.cfg.optical_sim_cfg.simulation_approach_class
-                == self.cfg.marker_motion_sim_cfg.simulation_approach_class
-            ):
-                # if same class for optical and marker sim, then use same obj
-                self.marker_motion_simulator = self.optical_simulator
-            else:
-                self.marker_motion_simulator = self.cfg.marker_motion_sim_cfg.simulation_approach_class(
-                    sensor=self, cfg=self.cfg.marker_motion_sim_cfg
-                )
+        # (a slot whose cfg names an already created simulation class reuses that instance)
+        self.optical_simulator = self._get_or_create_simulator(self.cfg.optical_sim_cfg)
+        self.marker_motion_simulator = self._get_or_create_simulator(self.cfg.marker_motion_sim_cfg)
+        self.force_field_simulator = self._get_or_create_simulator(self.cfg.force_field_sim_cfg)
+        self.contact_simulator = self._get_or_create_simulator(self.cfg.contact_sim_cfg)
 
         # set how the indentation depth should be computed
         if (self.cfg.compute_indentation_depth_class) == "optical_sim" and (self.optical_simulator is not None):
@@ -92,17 +91,59 @@ class GelSightSensor(SensorBase):
             # use default implementation
             self.compute_indentation_depth_func = self.compute_indentation_depth
 
+        # check if desired output is possible with given config:
+        if "tactile_rgb" in self.cfg.data_types and self.cfg.optical_sim_cfg is None:
+            raise RuntimeError("Output [tactile_rgb] not possible with given config: optical_sim_cfg = None]")
+
+        if "marker_motion" in self.cfg.data_types and self.cfg.marker_motion_sim_cfg is None:
+            raise RuntimeError("Output [marker_motion] not possible with given config: marker_motion = None")
+
+        for data_type in FORCE_FIELD_OUTPUTS:
+            if data_type in self.cfg.data_types and self.cfg.force_field_sim_cfg is None:
+                raise RuntimeError(f"Output [{data_type}] not possible with given config: force_field_sim_cfg = None")
+
+        for data_type in CONTACT_OUTPUTS:
+            if data_type in self.cfg.data_types and self.cfg.contact_sim_cfg is None:
+                raise RuntimeError(f"Output [{data_type}] not possible with given config: contact_sim_cfg = None")
+
+        self._check_camera_aspect_ratio()
+
+        self._latency: FrameDelayBuffer | None = None
+        if self.cfg.latency is not None:
+            unknown = set(self.cfg.latency.data_types or []) - set(self.cfg.data_types)
+            if unknown:
+                raise ValueError(f"Latency is set for data types which are not in cfg.data_types: {sorted(unknown)}")
+
         self._set_debug_vis_flag = False
         self._debug_vis_is_initialized = False
 
-        # check if desired output is possible with given config:
-        if "tactile_rgb" in self._data.output and self.cfg.optical_sim_cfg is None:
-            raise RuntimeError("Output [tactile_rgb] not possible with given config: optical_sim_cfg = None]")
+    def _get_or_create_simulator(self, sim_cfg: GelSightSimulatorCfg | None) -> GelSightSimulator | None:
+        """Returns the simulator for a cfg slot, reusing an existing instance of the same simulation class."""
+        if sim_cfg is None:
+            return None
+        for simulator in (
+            self.optical_simulator,
+            self.marker_motion_simulator,
+            self.force_field_simulator,
+            self.contact_simulator,
+        ):
+            if simulator is not None and type(simulator) is sim_cfg.simulation_approach_class:
+                return simulator
+        return sim_cfg.simulation_approach_class(sensor=self, cfg=sim_cfg)
 
-        if "marker_motion" in self._data.output and self.cfg.marker_motion_sim_cfg is None:
-            raise RuntimeError("Output [marker_motion] not possible with given config: marker_motion = None")
-
-        self._check_camera_aspect_ratio()
+    @property
+    def simulators(self) -> list[GelSightSimulator]:
+        """The distinct simulators of this sensor (a simulator used for several outputs appears once)."""
+        unique_simulator = []
+        for simulator in (
+            self.optical_simulator,
+            self.marker_motion_simulator,
+            self.force_field_simulator,
+            self.contact_simulator,
+        ):
+            if simulator is not None and all(simulator is not s for s in unique_simulator):
+                unique_simulator.append(simulator)
+        return unique_simulator
 
     def _check_camera_aspect_ratio(self):
         """Ensures the sensor camera has the aspect ratio of the real tactile image (``reference_img_res``).
@@ -178,6 +219,15 @@ class GelSightSensor(SensorBase):
         return self._indentation_depth
 
     @property
+    def latency_lags(self) -> torch.Tensor | None:
+        """Current lag of each env in frames, shape (num_envs,). None without ``cfg.latency``.
+
+        Can be read, e.g. as privileged observation, or overwritten in place (up to the upper limit of
+        ``cfg.latency.lag_range``). New values are drawn on reset.
+        """
+        return None if self._latency is None else self._latency.lags
+
+    @property
     def prim_view(self):
         return self._prim_view
 
@@ -187,6 +237,12 @@ class GelSightSensor(SensorBase):
 
     # MARK: reset
     def reset(self, env_ids: Sequence[int] | None = None):
+        """Resets the sensor: the ``env_ids`` envs show no contact until their next update.
+
+        Their height maps and indentation depths are zero and the simulated outputs hold the no-contact state, also if
+        :attr:`data` is read before the next :meth:`update`. The camera still sees the state before the reset until the
+        simulation renders again.
+        """
         # reset the timestamps
         super().reset(env_ids)
         # resolve None
@@ -194,9 +250,9 @@ class GelSightSensor(SensorBase):
         if env_ids is None:
             env_ids = self._ALL_INDICES  # type: ignore
 
-        # reset camera
+        # reset camera (only these envs: the camera shares the sensor's timestamps)
         if self.camera is not None:
-            self.camera.reset()
+            self.camera.reset(env_ids)
 
         # reset the buffer
         # self._data.position = None
@@ -204,6 +260,9 @@ class GelSightSensor(SensorBase):
         # self._data.image_resolution = self.image_resolution
 
         self._indentation_depth[env_ids] = 0
+
+        if self._latency is not None:
+            self._latency.reset(env_ids)
 
         # reset height map
         self._data.output["height_map"][env_ids] = 0
@@ -217,40 +276,61 @@ class GelSightSensor(SensorBase):
         #     #TODO should I compute press depth after interpolation or before?
         #     self._data.output["height_map"] = resized
 
-        if "camera_depth" in self._data.output:
+        if "camera_depth" in self.cfg.data_types:
             self._data.output["camera_depth"][env_ids] = 0
 
-        # simulate optical/marker output, but without indentation (only the rows of env_ids are written)
-        if (self.optical_simulator is not None) and ("tactile_rgb" in self._data.output):
-            self.optical_simulator.reset(env_ids)
-            self._copy_sim_output_into_data_buffer("tactile_rgb", self.optical_simulator.optical_simulation(), env_ids)
+        # reset every simulator once (one instance can serve several outputs). Each writes the no-contact state into
+        # the env_ids rows of its output buffers (no re-simulation, other envs stay untouched).
+        for simulator in self.simulators:
+            simulator.reset(env_ids)
 
-        if (self.marker_motion_simulator is not None) and ("marker_motion" in self._data.output):
-            # skip second reset if optical and marker simulator are the same instance
-            if self.marker_motion_simulator is not self.optical_simulator:
-                self.marker_motion_simulator.reset(env_ids)
-            self._copy_sim_output_into_data_buffer(
-                "marker_motion", self.marker_motion_simulator.marker_motion_simulation(), env_ids
-            )
+        # SensorBase marks reset envs as outdated, i.e. the next access of the data would simulate them again, from the
+        # camera image before the reset. They are due again with the next update.
+        self._is_outdated[torch.as_tensor(env_ids, device=self._is_outdated.device)] = False
+        self._reset_pending[torch.as_tensor(env_ids, device=self._reset_pending.device)] = True
+
+        if (self.marker_motion_simulator is not None) and ("marker_motion" in self.cfg.data_types):
             # (yy_init_pos, xx_init_pos), i.e. along height x width of tactile img
             self._data.output["init_marker_pos"] = ([0], [0])
 
         # Reset the frame count
         self._frame[env_ids] = 0
 
-    def _copy_sim_output_into_data_buffer(self, key: str, sim_output: torch.Tensor, env_ids: Sequence[int]):
-        """Copies the rows ``env_ids`` of a simulator output into the (preallocated) output buffer ``key``.
+    def _requested_simulated_outputs(self) -> list[tuple[str, GelSightSimulator]]:
+        """Requested outputs that a simulation approach produces, as ``(data_type, simulator)`` pairs.
 
-        Copying (instead of reassigning) keeps the buffer identity stable and leaves other envs untouched.
-        Handles simulators that run on a different device than the sensor.
+        ``data_type`` is the output's name (``tactile_rgb``, ``marker_motion``, ``force_field``,
+        ``force_field_image``, ``marker_force``, ``contact_depth`` or ``contact_mask``, if listed in
+        ``cfg.data_types``), not its buffer;
+        the buffers are in ``self._data.output[data_type]``. Camera-based outputs
+        (``height_map``, ``camera_depth``, ``camera_rgb``) are not included.
         """
-        buffer = self._data.output[key]
-        src_ids = torch.as_tensor(env_ids, device=sim_output.device, dtype=torch.long)
-        dst_ids = torch.as_tensor(env_ids, device=buffer.device, dtype=torch.long)
-        buffer[dst_ids] = sim_output[src_ids].to(device=buffer.device, dtype=buffer.dtype)
+        outputs = []
+        for data_type, simulator in (
+            ("tactile_rgb", self.optical_simulator),
+            ("marker_motion", self.marker_motion_simulator),
+            ("force_field", self.force_field_simulator),
+            ("force_field_image", self.force_field_simulator),
+            ("marker_force", self.force_field_simulator),
+            ("contact_depth", self.contact_simulator),
+            ("contact_mask", self.contact_simulator),
+        ):
+            if simulator is not None and data_type in self.cfg.data_types:
+                outputs.append((data_type, simulator))
+        return outputs
+
+    def _allocate_simulator_output(self, data_type: str, simulator: GelSightSimulator):
+        """Allocates the output buffer of ``data_type`` on the sensor's device and hands it to its simulator."""
+        shape = simulator.get_output_shape(data_type)
+        if isinstance(shape, dict):  # e.g. force_field: one tensor per key
+            buffer = {key: torch.zeros((self._num_envs, *s), device=self._device) for key, s in shape.items()}
+        else:
+            buffer = torch.zeros((self._num_envs, *shape), device=self._device)
+        self._data.output[data_type] = buffer
+        simulator.set_output_buffer(data_type, buffer)
 
     def compute_indentation_depth(self):
-        """Computes the indentation depth by takin the minimum value of the height map.
+        """Computes the indentation depth by taking the minimum value of the height map.
 
         The height map format is as follow:
         - value 0 is at the gelpad's highest point (= no indentation)
@@ -262,6 +342,29 @@ class GelSightSensor(SensorBase):
 
     ####
     # Implementation of abstract methods of base sensor class
+    def _resolve_gelpad_obj(self):
+        """Looks up the UIPC gelpad object via ``cfg.gelpad_prim_path``, unless one was passed to the constructor."""
+        if self.gelpad_obj is not None or not self.cfg.gelpad_prim_path:
+            return
+        # lazy import: tacex works without tacex_uipc
+        from tacex_uipc import UipcSim
+
+        uipc_sim = UipcSim.instance()
+        if uipc_sim is None:
+            raise RuntimeError(
+                f"GelSightSensor `{self.cfg.prim_path}` has `gelpad_prim_path` set, but there is no UipcSim."
+                " Set `uipc_sim` in the env cfg."
+            )
+        for obj in uipc_sim.uipc_objects:
+            if obj.cfg.prim_path == self.cfg.gelpad_prim_path:
+                self.gelpad_obj = obj
+                return
+        available = [obj.cfg.prim_path for obj in uipc_sim.uipc_objects]
+        raise RuntimeError(
+            f"No UIPC object with prim_path '{self.cfg.gelpad_prim_path}' found for GelSightSensor"
+            f" `{self.cfg.prim_path}`. Available UIPC objects: {available}"
+        )
+
     ####
     # MARK: _init_impl
     def _initialize_impl(self):
@@ -294,6 +397,8 @@ class GelSightSensor(SensorBase):
         self._frame = torch.zeros(self._num_envs, device=self._device, dtype=torch.long)
 
         self._indentation_depth = torch.zeros((self._num_envs), device=self._device)
+        # envs which were reset and have not been updated since
+        self._reset_pending = torch.zeros(self._num_envs, dtype=torch.bool, device=self._device)
 
         # need to initialize the camera manually, since its not part of the scene cfg
         self.camera = self._create_tiled_camera()
@@ -319,39 +424,27 @@ class GelSightSensor(SensorBase):
             self._data.output["camera_rgb"] = torch.zeros(
                 (self._num_envs, self.camera_resolution[1], self.camera_resolution[0], 3), device=self.cfg.device
             )
-        if "tactile_rgb" in self.cfg.data_types:
-            self._data.output["tactile_rgb"] = torch.zeros(
-                (
-                    self._num_envs,
-                    self.cfg.optical_sim_cfg.tactile_img_res[1],
-                    self.cfg.optical_sim_cfg.tactile_img_res[0],
-                    3,
-                ),
-                device=self.cfg.device,
-            )
-        if "marker_motion" in self.cfg.data_types:
-            self._data.output["marker_motion"] = torch.zeros(
-                (
-                    self._num_envs,
-                    2,
-                    self.cfg.marker_motion_sim_cfg.marker_params.num_markers,
-                    2,  # two, because each marker at (row,col) has position value (y,x)
-                ),
-                device=self.cfg.device,
-            )
-        # Initialize sim approaches
-        # NOTE: important, that this happens after output data buffers were initialized, because the simulator classes
-        # write directly into the buffers.
-        if self.optical_simulator is not None:
-            self.optical_simulator._initialize_impl()
+        self._resolve_gelpad_obj()
 
-        if self.marker_motion_simulator is not None:
-            self.marker_motion_simulator._initialize_impl()
+        # Initialize sim approaches
+        # NOTE: important, that this happens after the height map buffer was created, because the simulators read it.
+        # Each simulator is initialized once, even if it serves several outputs.
+        for simulator in self.simulators:
+            simulator._initialize_impl()
+
+        # The sensor owns the simulator outputs: allocate them on the sensor's device (shapes from the simulators, which
+        # may depend on their initialization, e.g. the number of force field points) and hand them over. The
+        # simulators write into them in place; the no-contact state is written by reset() below.
+        for data_type, simulator in self._requested_simulated_outputs():
+            self._allocate_simulator_output(data_type, simulator)
 
         # Create all env_ids buffer
         self._ALL_INDICES = torch.arange(self._num_envs, device=self._device, dtype=torch.long)
         # Create frame count buffer
         self._frame = torch.zeros(self._num_envs, device=self._device, dtype=torch.long)
+
+        if self.cfg.latency is not None:
+            self._latency = FrameDelayBuffer(self._num_envs, tuple(self.cfg.latency.lag_range), self._device)
 
         # Reset internal buffers
         self.reset()
@@ -377,28 +470,95 @@ class GelSightSensor(SensorBase):
 
         self._frame[env_ids] += 1
 
-        # -- update camera buffer
+        # The camera and the simulators overwrite the rows of all envs, but envs which are not due have to keep their
+        # published (delayed) frame.
+        published = []
+        if self._latency is not None:
+            idle = torch.ones(self._num_envs, dtype=torch.bool, device=self._device)
+            idle[torch.as_tensor(env_ids, device=self._device)] = False
+            idle = idle.nonzero().flatten()
+            published = [
+                (name, idle, buffer[idle.to(buffer.device)]) for name, buffer in self._delayed_buffers().items()
+            ]
+
+        # The camera and the simulators process all envs: keep the no-contact state of the envs which were reset and
+        # are not due yet.
+        self._reset_pending[torch.as_tensor(env_ids, device=self._reset_pending.device)] = False
+        held = self._reset_pending.nonzero().flatten()
+        held_outputs = self._copy_simulated_outputs(held)
+
+        # -- update camera data
         if self.camera is not None:
             self.camera._timestamp = self._timestamp
             self.camera.update(dt=0.0, force_recompute=True)  # time comes from the parent sensor (synced above)
 
+            if "camera_depth" in self.cfg.data_types:
+                self._get_camera_depth()
+
+            if "camera_rgb" in self.cfg.data_types:
+                self._data.output["camera_rgb"][:] = self.camera.data.output["rgb"]
+
         if self.compute_indentation_depth_func is not None:
             # get height map and indentation depth data
             self._get_height_map()
+            self._data.output["height_map"][held.to(self._data.output["height_map"].device)] = 0
             self._indentation_depth[:] = self.compute_indentation_depth_func()
+            self._indentation_depth[held.to(self._indentation_depth.device)] = 0
 
-        if "camera_depth" in self._data.output:
-            self._get_camera_depth()
-
-        if "camera_rgb" in self._data.output:
-            self._data.output["camera_rgb"][:] = self.camera.data.output["rgb"]
-
+        # the simulators write into the sensor's output buffers in place (see _allocate_simulator_output)
         if (self.optical_simulator is not None) and ("tactile_rgb" in self.cfg.data_types):
-            # self.optical_simulator.height_map = self._data.output["height_map"]
-            self._data.output["tactile_rgb"][:] = self.optical_simulator.optical_simulation()
+            self.optical_simulator.optical_simulation()
 
         if (self.marker_motion_simulator is not None) and ("marker_motion" in self.cfg.data_types):
-            self._data.output["marker_motion"][:] = self.marker_motion_simulator.marker_motion_simulation()
+            self.marker_motion_simulator.marker_motion_simulation()
+
+        if (self.force_field_simulator is not None) and any(t in self.cfg.data_types for t in FORCE_FIELD_OUTPUTS):
+            self.force_field_simulator.force_field_simulation()
+
+        if (self.contact_simulator is not None) and any(t in self.cfg.data_types for t in CONTACT_OUTPUTS):
+            self.contact_simulator.contact_simulation()
+
+        for buffer, index, values in held_outputs:
+            buffer[index] = values
+        if "camera_depth" in self.cfg.data_types:
+            self._data.output["camera_depth"][held.to(self._data.output["camera_depth"].device)] = 0
+
+        # last step: everything above (e.g. the simulators) uses the current frame
+        if self._latency is not None:
+            buffers = self._delayed_buffers()
+            self._latency.apply(buffers, torch.as_tensor(env_ids, device=self._device))
+            for name, index, values in published:
+                buffer = buffers[name]  # some outputs are new tensors after an update
+                buffer[index.to(buffer.device)] = values.to(buffer.dtype)
+
+    def _delayed_buffers(self) -> dict[str, torch.Tensor]:
+        """The output tensors to which the latency applies, by name (dict outputs as ``data_type/key``)."""
+        data_types = self.cfg.latency.data_types
+        buffers = {}
+        for data_type in self.cfg.data_types if data_types is None else data_types:
+            output = self._data.output.get(data_type)
+            if isinstance(output, dict):
+                buffers.update({f"{data_type}/{key}": value for key, value in output.items()})
+            elif isinstance(output, torch.Tensor):
+                buffers[data_type] = output
+        return buffers
+
+    def _copy_simulated_outputs(self, env_ids: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        """``(buffer, index, values)`` of the rows ``env_ids`` of all simulated output buffers."""
+        copies = []
+        if len(env_ids) == 0:
+            return copies
+        for data_type, _ in self._requested_simulated_outputs():
+            output = self._data.output[data_type]
+            for buffer in output.values() if isinstance(output, dict) else [output]:
+                index = env_ids.to(buffer.device)
+                copies.append((buffer, index, buffer[index].clone()))
+        return copies
+
+    def _simulators_with_requested_outputs(self) -> list[GelSightSimulator]:
+        """Distinct simulators that produce at least one of the requested outputs (for debug visualization)."""
+        # dict keeps the order and deduplicates by identity (simulators do not override __eq__/__hash__)
+        return list[GelSightSimulator](dict.fromkeys(simulator for _, simulator in self._requested_simulated_outputs()))
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         # we actually set the debug_vis in _initialize_impl, since we need the _prim_view, which
@@ -441,6 +601,10 @@ class GelSightSensor(SensorBase):
                 if "marker_motion" in self.cfg.data_types:
                     attr = prim.CreateAttribute("debug_marker_motion", Sdf.ValueTypeNames.Bool)
                     attr.Set(False)
+                for data_type in FORCE_FIELD_OUTPUTS + CONTACT_OUTPUTS:
+                    if data_type in self.cfg.data_types:
+                        attr = prim.CreateAttribute(f"debug_{data_type}", Sdf.ValueTypeNames.Bool)
+                        attr.Set(False)
 
             if not hasattr(self, "_windows"):
                 # dict of windows that show the simulated tactile images, if the attribute of the sensor asset is turned on
@@ -457,11 +621,8 @@ class GelSightSensor(SensorBase):
                     self._windows["height_map"] = {}
                     self._img_providers["height_map"] = {}
 
-            if "tactile_rgb" in self.cfg.data_types:
-                self.optical_simulator._set_debug_vis_impl(debug_vis)
-
-            if "marker_motion" in self.cfg.data_types:
-                self.marker_motion_simulator._set_debug_vis_impl(debug_vis)
+            for simulator in self._simulators_with_requested_outputs():
+                simulator._set_debug_vis_impl(debug_vis)
 
             self._debug_vis_is_initialized = True
 
@@ -485,9 +646,9 @@ class GelSightSensor(SensorBase):
                         )
                         self._windows["camera_rgb"][str(i)] = window
                         # create image provider
-                        self._img_providers["camera_rgb"][str(i)] = (
-                            omni.ui.ByteImageProvider()
-                        )  # default format omni.ui.TextureFormat.RGBA8_UNORM
+                        self._img_providers["camera_rgb"][
+                            str(i)
+                        ] = omni.ui.ByteImageProvider()  # default format omni.ui.TextureFormat.RGBA8_UNORM
 
                     frame = self._data.output["camera_rgb"][i].cpu().numpy()
 
@@ -520,9 +681,9 @@ class GelSightSensor(SensorBase):
                         )
                         self._windows["camera_depth"][str(i)] = window
                         # create image provider
-                        self._img_providers["camera_depth"][str(i)] = (
-                            omni.ui.ByteImageProvider()
-                        )  # default format omni.ui.TextureFormat.RGBA8_UNORM
+                        self._img_providers["camera_depth"][
+                            str(i)
+                        ] = omni.ui.ByteImageProvider()  # default format omni.ui.TextureFormat.RGBA8_UNORM
 
                     frame = self._data.output["camera_depth"][i].cpu().numpy()
                     # # image is channel first, convert to channel last
@@ -557,9 +718,9 @@ class GelSightSensor(SensorBase):
                         )
                         self._windows["height_map"][str(i)] = window
                         # create image provider
-                        self._img_providers["height_map"][str(i)] = (
-                            omni.ui.ByteImageProvider()
-                        )  # default format omni.ui.TextureFormat.RGBA8_UNORM
+                        self._img_providers["height_map"][
+                            str(i)
+                        ] = omni.ui.ByteImageProvider()  # default format omni.ui.TextureFormat.RGBA8_UNORM
 
                     frame = self._data.output["height_map"][i].cpu().numpy()
                     # map [-gelpad_height, 0] to [0,255] for proper depth image of height_map
@@ -590,11 +751,8 @@ class GelSightSensor(SensorBase):
                     self._windows["height_map"].pop(str(i)).destroy()
                     self._img_providers["height_map"].pop(str(i)).destroy()
 
-        if "tactile_rgb" in self.cfg.data_types:
-            self.optical_simulator._debug_vis_callback(event)
-
-        if "marker_motion" in self.cfg.data_types:
-            self.marker_motion_simulator._debug_vis_callback(event)
+        for simulator in self._simulators_with_requested_outputs():
+            simulator._debug_vis_callback(event)
 
     """
     Private Helper methods
@@ -666,9 +824,11 @@ class GelSightSensor(SensorBase):
             self._data.output["height_map"][torch.isinf(self._data.output["height_map"])] = (
                 self.cfg.sensor_camera_cfg.clipping_range_m[1]
             )
-            # transform camera depth values to values in gelpad range, i.e. [0, gelpad_height]
-            self._data.output["height_map"] -= self.cfg.sensor_camera_cfg.clipping_range_m[0]
-            # height_map == 0 should mean that no indentation, min(height_map) == biggest indentation
+            # depth relative to the undeformed gel surface: 0 = no indentation, min(height_map) = biggest indentation.
+            # Two subtractions (underside, then gelpad height) instead of one by get_gel_surface_to_camera_distance_m():
+            # same value, but float32 rounds the sub-micrometer depth noise of the flat gel differently, and Taxim
+            # amplifies that into visible background texture -> keeps the output bit-identical to earlier versions.
+            self._data.output["height_map"] -= self.cfg.gelpad_underside_to_camera_distance_m
             self._data.output["height_map"] -= self.cfg.gelpad_dimensions.height
 
             self._data.output["height_map"] = self._data.output["height_map"].clamp(
@@ -685,6 +845,19 @@ class GelSightSensor(SensorBase):
             # or that we dont need a height map in general
             pass
 
+    def _check_gel_geometry(self):
+        """Warns about sensor camera settings that do not match the gel geometry."""
+        cam_cfg = self.cfg.sensor_camera_cfg
+        if cam_cfg is None:
+            return
+        gel_surface = self.cfg.get_gel_surface_to_camera_distance_m()
+        if cam_cfg.clipping_range_m[1] < gel_surface - 1e-6:
+            logger.warning(
+                f"Sensor camera far clipping plane ({cam_cfg.clipping_range_m[1]} m) is in front of the gel surface"
+                f" ({gel_surface} m = gelpad_underside_to_camera_distance_m + gelpad height): the undeformed gel"
+                " reads as indented."
+            )
+
     def _create_tiled_camera(self) -> TiledCamera:
         prim_path = self.cfg.prim_path + f"/{self.cfg.sensor_camera_cfg.prim_name}"
         # delete existing camera prim
@@ -692,22 +865,26 @@ class GelSightSensor(SensorBase):
 
         if self.cfg.sensor_camera_cfg.update_period != self.cfg.update_period:
             logger.warning(
-                f"Sensor camera configuration update period ({self.cfg.sensor_camera_cfg.update_period}) is not equal to sensor"
-                f" update period ({self.cfg.update_period}), changing camera update period to match sensor update perod."
+                f"Sensor camera configuration update period ({self.cfg.sensor_camera_cfg.update_period}) is not equal"
+                f" to sensor update period ({self.cfg.update_period}), changing camera update period to match sensor"
+                " update perod."
             )
             self.cfg.sensor_camera_cfg.update_period = self.cfg.update_period
 
-        # The physical width/height of the viewable area at the focus distance (in meters).
+        # The physical width/height of the viewable area at the undeformed gel surface (in meters).
         view_width_m = self.cfg.sensor_camera_cfg.view_width_m
         view_height_m = self.cfg.sensor_camera_cfg.view_height_m
-        focus_dist_m = self.cfg.sensor_camera_cfg.focus_distance_m
+        # The view is defined at the gel surface (mm_per_pixel is measured on real images of it), so the (undeformed)
+        # gel surface is the focus distance. With f_stop = 0 (PinholeCameraCfg default) focusing is off: the USD
+        # focus distance does not change the image, it is only the reference distance for the aperture calculation.
+        focus_distance_m = self.cfg.get_gel_surface_to_camera_distance_m()
 
         focal_length = self.cfg.sensor_camera_cfg.focal_length_cm
 
         # Calculate aperture using the pinhole camera ratio:
         # aperture / focal_length = view_width / focus_distance
-        horizontal_aperture = (view_width_m * focal_length) / focus_dist_m
-        vertical_aperture = (view_height_m * focal_length) / focus_dist_m
+        horizontal_aperture = (view_width_m * focal_length) / focus_distance_m
+        vertical_aperture = (view_height_m * focal_length) / focus_distance_m
 
         self.camera_cfg: TiledCameraCfg = TiledCameraCfg(
             prim_path=prim_path,
@@ -724,7 +901,7 @@ class GelSightSensor(SensorBase):
             spawn=sim_utils.PinholeCameraCfg(
                 # use user-defined focal length to set proper zoom factor
                 focal_length=focal_length,
-                focus_distance=focus_dist_m,
+                focus_distance=focus_distance_m,
                 horizontal_aperture=horizontal_aperture,
                 vertical_aperture=vertical_aperture,
                 clipping_range=self.cfg.sensor_camera_cfg.clipping_range_m,

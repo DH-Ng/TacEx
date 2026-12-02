@@ -1,12 +1,8 @@
-# Copyright (c) 2022-2025, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
-# All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 import glob
 import os
 import torch
 import torch.nn as nn
+
 import torchvision
 
 from isaaclab.sensors import save_images_to_file
@@ -24,9 +20,7 @@ class TactileRGBFeatureExtractorNetwork(nn.Module):
     def __init__(self, num_keypoints=3, coordinate_dim=3, num_images=2):
         super().__init__()
         self.num_images = num_images
-        num_channel = (
-            3 * num_images
-        )  # 6, when we use two tactile rgb images concatenated
+        num_channel = 3 * num_images  # 6, when we use two tactile rgb images concatenated
 
         output_dim = num_keypoints * coordinate_dim
         # Thats for image res. 120x120
@@ -66,13 +60,9 @@ class TactileRGBFeatureExtractorNetwork(nn.Module):
             nn.Linear(128, output_dim),
         )
 
-        self.data_transforms = torchvision.transforms.Compose(
-            [
-                torchvision.transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
-                ),
-            ]
-        )
+        self.data_transforms = torchvision.transforms.Compose([
+            torchvision.transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        ])
 
     def forward(self, x):
         # x: (N, H, W, 3 * num_images)
@@ -80,10 +70,7 @@ class TactileRGBFeatureExtractorNetwork(nn.Module):
 
         # Normalize each RGB image independently.
         x = torch.cat(
-            [
-                self.data_transforms(x[:, i * 3 : (i + 1) * 3])
-                for i in range(self.num_images)
-            ],
+            [self.data_transforms(x[:, i * 3 : (i + 1) * 3]) for i in range(self.num_images)],
             dim=1,
         )
 
@@ -117,6 +104,12 @@ class TactileRGBFeatureExtractorCfg:
 
     single_image: bool = False
 
+    image_scale: float = 1.0
+    """Factor applied to the tactile images, which are in [0, 1].
+
+    Checkpoints trained before this option existed saw the images divided by 255: use ``1 / 255`` for them.
+    """
+
 
 class TactileRGBFeatureExtractor:
     """Class for extracting features from image data.
@@ -124,6 +117,8 @@ class TactileRGBFeatureExtractor:
     It uses a CNN to regress keypoint positions from normalized RGB, depth, and segmentation images.
     If the train flag is set to True, the CNN is trained during the rollout process.
     """
+
+    network_class: type = TactileRGBFeatureExtractorNetwork
 
     def __init__(
         self,
@@ -145,18 +140,14 @@ class TactileRGBFeatureExtractor:
         self.num_images = 1 if self.single_image else 2
 
         # Feature extractor model
-        self.feature_extractor = TactileRGBFeatureExtractorNetwork(
-            num_keypoints=3, coordinate_dim=3, num_images=self.num_images
-        )
+        self.feature_extractor = self.network_class(num_keypoints=3, coordinate_dim=3, num_images=self.num_images)
         self.feature_extractor.to(self.device)
 
         self.step_count = 0
         if log_dir is not None:
             self.log_dir = log_dir
         else:
-            self.log_dir = os.path.join(
-                os.path.dirname(os.path.realpath(__file__)), "logs"
-            )
+            self.log_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "logs")
         if not os.path.exists(self.log_dir):
             os.makedirs(self.log_dir)
 
@@ -169,53 +160,29 @@ class TactileRGBFeatureExtractor:
             if self.cfg.checkpoint_path == "":
                 list_of_files = glob.glob(self.log_dir + "/*.pth")
                 if len(list_of_files) == 0:
-                    print(
-                        "[INFO - Feature Extractor]: No checkpoint for feature extractor found!"
-                    )
+                    print("[INFO - Feature Extractor]: No checkpoint for feature extractor found!")
                     print("[INFO - Feature Extractor]: Training from scratch...")
                 else:
                     latest_file = max(list_of_files, key=os.path.getctime)
                     checkpoint = latest_file
-                    print(
-                        f"[INFO - Feature Extractor]: Loading feature extractor checkpoint from {checkpoint}"
-                    )
-                    self.feature_extractor.load_state_dict(
-                        torch.load(checkpoint, weights_only=True)
-                    )
+                    print(f"[INFO - Feature Extractor]: Loading feature extractor checkpoint from {checkpoint}")
+                    self.feature_extractor.load_state_dict(torch.load(checkpoint, weights_only=True))
             else:
                 checkpoint = self.cfg.checkpoint_path
-                print(
-                    f"[INFO - Feature Extractor]: Loading feature extractor checkpoint from {checkpoint}"
-                )
-                self.feature_extractor.load_state_dict(
-                    torch.load(checkpoint, weights_only=True)
-                )
+                print(f"[INFO - Feature Extractor]: Loading feature extractor checkpoint from {checkpoint}")
+                self.feature_extractor.load_state_dict(torch.load(checkpoint, weights_only=True))
 
         if self.cfg.train:
-            self.optimizer = torch.optim.Adam(
-                self.feature_extractor.parameters(), lr=1e-4
-            )
+            self.optimizer = torch.optim.Adam(self.feature_extractor.parameters(), lr=1e-4)
             self.l2_loss = nn.MSELoss()
             self.feature_extractor.train()
         else:
             self.feature_extractor.eval()
 
-    def _preprocess_images(
-        self, left_sensor_rgb_img: torch.Tensor, right_sensor_rgb_img: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Preprocesses the input images.
-
-        Args:
-            left_sensor_rgb_img (torch.Tensor): Tactile RGB image tensor of left sensor. Shape: (N, H, W, 3).
-            right_sensor_rgb_img (torch.Tensor): Tactile RGB image tensor of right sensor. Shape: (N, H, W, 3).
-
-        Returns:
-            tuple[torch.Tensor, torch.Tensor, torch.Tensor]: Preprocessed RGB, depth, and segmentation
-        """
-        left_sensor_rgb_img = left_sensor_rgb_img / 255.0
-        right_sensor_rgb_img = right_sensor_rgb_img / 255.0
-
-        return left_sensor_rgb_img, right_sensor_rgb_img
+    def _scale_images(self, images: torch.Tensor) -> torch.Tensor:
+        """Network input of the images of one sensor."""
+        # a new tensor: autograd cannot use tensors created in inference mode
+        return images * self.cfg.image_scale
 
     def _save_images(self, image: torch.Tensor, filename: str):
         """Save one RGB image batch to the feature-extractor image folder."""
@@ -243,29 +210,23 @@ class TactileRGBFeatureExtractor:
         """
         if self.cfg.write_image_to_file:
             if left_sensor_rgb_img is not None:
-                self._save_images(
-                    left_sensor_rgb_img, f"sensor_left_rgb_img_{self.step_count}.png"
-                )
+                self._save_images(left_sensor_rgb_img, f"sensor_left_rgb_img_{self.step_count}.png")
             if right_sensor_rgb_img is not None:
-                self._save_images(
-                    right_sensor_rgb_img, f"sensor_right_rgb_img_{self.step_count}.png"
-                )
+                self._save_images(right_sensor_rgb_img, f"sensor_right_rgb_img_{self.step_count}.png")
 
         if self.single_image:
             if right_sensor_rgb_img is not None and left_sensor_rgb_img is not None:
                 raise ValueError("Pass only one image when single_image=True.")
             if left_sensor_rgb_img is not None:
-                images = left_sensor_rgb_img / 255.0
+                images = self._scale_images(left_sensor_rgb_img)
             else:
-                images = right_sensor_rgb_img / 255.0
+                images = self._scale_images(right_sensor_rgb_img)
         else:
             if right_sensor_rgb_img is None or left_sensor_rgb_img is None:
-                raise ValueError(
-                    "right_sensor_rgb_img is required when single_image=False."
-                )
-            left_sensor_rgb_img = left_sensor_rgb_img / 255.0
-            right_sensor_rgb_img = right_sensor_rgb_img / 255.0
-            images = torch.cat((left_sensor_rgb_img, right_sensor_rgb_img), dim=-1)
+                raise ValueError("right_sensor_rgb_img is required when single_image=False.")
+            images = torch.cat(
+                (self._scale_images(left_sensor_rgb_img), self._scale_images(right_sensor_rgb_img)), dim=-1
+            )
 
         if self.cfg.train:
             with torch.enable_grad():

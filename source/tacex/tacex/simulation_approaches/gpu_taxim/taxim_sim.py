@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import numpy as np
 import torch
 from collections.abc import Sequence
@@ -26,6 +27,8 @@ class TaximSimulator(GelSightSimulator):
 
     cfg: TaximSimulatorCfg
 
+    RANDOMIZABLE = {"contact_scale": "uniform", "blur_scale": "log_uniform", "sheet_length_mm": "log_uniform"}
+
     def __init__(self, sensor: GelSightSensor, cfg: TaximSimulatorCfg):
         super().__init__(sensor=sensor, cfg=cfg)
 
@@ -47,15 +50,36 @@ class TaximSimulator(GelSightSimulator):
         It is used for shifting the height map for the Taxim simulation.
         """
 
-        self.tactile_rgb_img = torch.zeros(
-            (self.sensor._num_envs, self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0], 3),
-            device=self._device,
-        )
-
         # torch backend is required: this wrapper (and FOTS) operate on torch tensors
         self._taxim: Taxim = Taxim(
-            calib_folder=calib_folder, backend="torch", device=self._device, params=self.cfg.taxim_parameters
+            calib_folder=calib_folder, backend="torch", device=self._device, params=self._taxim_parameters(calib_folder)
         )
+
+        # -- randomization and custom background(s)
+        self._background_pool = None
+        """(N, 3, height, width) background images to choose from, if the background is randomized."""
+        choices = {}
+        background_dir = getattr(self.cfg.randomization, "background_dir", None)
+        if background_dir is not None:
+            self._background_pool = self._load_background_pool(Path(background_dir))
+            choices["background_dir"] = ("background_index", len(self._background_pool))
+        self._init_randomization(self._num_envs, choices)
+        sheet = self._taxim.sim_params.deform_model == "sheet"
+        unused = [name for name in self._deformation_parameters() or {} if (name == "sheet_length_mm") != sheet]
+        if unused:
+            raise ValueError(
+                f"Randomizing {unused} has no effect with deform_model '{self._taxim.sim_params.deform_model}'."
+            )
+        if self._background_pool is not None:
+            self._pool_rest_img = self._render_pool_rest_img()
+            """No-contact image of each background of the pool (N, height, width, 3)."""
+            index = self.randomized_parameters["background_index"]
+            self._taxim.set_background(self._background_pool[index], mode=self.cfg.background_mode)
+            self._applied_background_index = index.clone()
+            """Background of each env which Taxim currently has."""
+        elif self.cfg.background_img_path is not None:
+            background = self._load_background(Path(self.cfg.background_img_path))
+            self._taxim.set_background(background, mode=self.cfg.background_mode)
 
         # -- NOTE: Taxim sim uses (channels, height, width) format
 
@@ -69,16 +93,125 @@ class TaximSimulator(GelSightSimulator):
         # last dim should be channels for isaac
         self.background_img = self.background_img.movedim(0, 2)
 
-        # use background as initial tactile_rgb_img
-        self.tactile_rgb_img[:] = self.background_img
-
         # if camera resolution is different than the tactile RGB res, scale img
         self.img_res = self.cfg.tactile_img_res
 
-    def optical_simulation(self):
-        """Returns simulation output of Taxim optical simulation.
+        self._update_rest_img()
 
-        Images have the shape (num_envs, height, width, channels) and values in range [0, 255].
+    def _taxim_parameters(self, calib_folder: Path) -> dict:
+        """``cfg.taxim_parameters`` with the pixel size of the sensor camera's view.
+
+        The slopes of the gel are only rendered correctly if ``pixmm`` is the size of a pixel on the simulated gel, which
+        is set by the camera (``mm_per_pixel``) and not by the calibration. An explicit ``pixmm`` in
+        ``taxim_parameters`` takes precedence. The gel map keeps its height in mm (``gelmap_pixmm``).
+        """
+        parameters = dict(self.cfg.taxim_parameters or {})
+        with (calib_folder / "params.json").open() as f:
+            width = json.load(f)["sensor"]["w"]
+        pixmm = self.sensor.cfg.sensor_camera_cfg.view_width_m * 1000.0 / width
+        parameters["sensor"] = {"pixmm": pixmm} | parameters.get("sensor", {})
+        return parameters
+
+    def _load_background_pool(self, folder: Path) -> torch.Tensor:
+        """The images of a folder as (N, 3, height, width) tensor."""
+        paths = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".npy"))
+        if not paths:
+            raise FileNotFoundError(f"No background images found in {folder}")
+        return torch.stack([self._load_background(p) for p in paths])
+
+    def _load_background(self, path: Path) -> torch.Tensor:
+        """Loads an RGB image as a (3, height, width) tensor in [0, 1] at the tactile image resolution."""
+        if path.suffix.lower() == ".npy":
+            img = np.load(path)
+        else:
+            img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+            if img is None:
+                raise FileNotFoundError(f"Could not read background image {path}")
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        if img.ndim != 3 or img.shape[2] != 3:
+            raise ValueError(f"Background image {path} has shape {img.shape}, expected (height, width, 3).")
+        scale = 255.0 if img.dtype == np.uint8 else 1.0
+        img = torch.from_numpy(img.astype(np.float32) / scale).movedim(2, 0).to(self._device)
+        return F.resize(img, (self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0]), antialias=True)
+
+    def _render_pool_rest_img(self) -> torch.Tensor:
+        """Renders an undeformed gel with each background of the pool (which Taxim preprocesses)."""
+        w, h = self.cfg.tactile_img_res
+        images = []
+        for backgrounds in self._background_pool.split(self._num_envs):
+            self._taxim.set_background(backgrounds, mode=self.cfg.background_mode)
+            num = len(backgrounds)
+            images.append(
+                self._render(torch.zeros((num, h, w), device=self._device), torch.zeros(num, device=self._device))
+            )
+        return torch.cat(images)
+
+    def _apply_background_randomization(self):
+        """Gives Taxim the backgrounds of ``randomized_parameters["background_index"]`` where they changed."""
+        if self._background_pool is None:
+            return
+        index = self.randomized_parameters["background_index"]
+        env_ids = (index != self._applied_background_index).nonzero().flatten()
+        if len(env_ids) == 0:
+            return
+        self._taxim.set_background(
+            self._background_pool[index[env_ids]], mode=self.cfg.background_mode, env_ids=env_ids
+        )
+        self._applied_background_index[env_ids] = index[env_ids]
+        self._update_rest_img()
+
+    def _deformation_parameters(self) -> dict[str, torch.Tensor] | None:
+        """Randomized parameters which Taxim takes per rendered image."""
+        parameters = {
+            name: value for name, value in self.randomized_parameters.items() if name not in self._randomization_choices
+        }
+        return parameters or None
+
+    def _update_rest_img(self):
+        """Updates the no-contact image(s) written into the output by reset.
+
+        It is the simulation of an undeformed gel, i.e. a zero height map without indentation. Without a background pool
+        all envs share one image, else each env gets the one of its background.
+        """
+        if self._background_pool is not None:
+            self._rest_img = self._pool_rest_img[self._applied_background_index]
+            return
+        w, h = self.cfg.tactile_img_res
+        self._rest_img = self._render(
+            torch.zeros((1, h, w), device=self._device), torch.zeros(1, device=self._device)
+        )
+
+    def no_contact_images(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if self._background_pool is None:
+            return self._rest_img, torch.zeros(self._num_envs, dtype=torch.long, device=self._device)
+        return self._pool_rest_img, self.randomized_parameters["background_index"]
+
+    def get_output_shape(self, data_type: str) -> tuple[int, ...]:
+        if data_type != "tactile_rgb":
+            return super().get_output_shape(data_type)
+        return (self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0], 3)
+
+    def _render(
+        self, height_map: torch.Tensor, press_depth: torch.Tensor, deformation: dict[str, torch.Tensor] | None = None
+    ) -> torch.Tensor:
+        """Taxim images (N, height, width, 3) for height maps (N, height, width) at the tactile image resolution.
+
+        ``deformation`` optionally holds per-image deformation parameters (name -> (N,) tensor).
+        """
+        return self._taxim.render_direct(
+            height_map,
+            with_shadow=self.cfg.with_shadow,
+            press_depth=press_depth,
+            orig_hm_fmt=False,
+            deformation=deformation,
+        ).movedim(
+            1, 3
+        )  # *255).type(torch.uint8)
+
+    def optical_simulation(self):
+        """Simulates the Taxim tactile images into the sensor's ``tactile_rgb`` buffer.
+
+        Images have the shape (num_envs, height, width, channels).
         """
         height_map = self.sensor._data.output["height_map"]
 
@@ -99,14 +232,11 @@ class TaximSimulator(GelSightSimulator):
         #         orig_hm_fmt=False,
         #     ).movedim(1, 3) #*255).type(torch.uint8)
 
-        self.tactile_rgb_img[:] = self._taxim.render_direct(
-            height_map[:],
-            with_shadow=self.cfg.with_shadow,
-            press_depth=self.sensor._indentation_depth,
-            orig_hm_fmt=False,
-        ).movedim(1, 3)  # *255).type(torch.uint8)
-
-        return self.tactile_rgb_img
+        out = self._output_buffers["tactile_rgb"]
+        self._apply_background_randomization()
+        out[:] = self._render(height_map[:], self.sensor._indentation_depth, self._deformation_parameters()).to(
+            out.device
+        )
 
     def compute_indentation_depth(self):
         height_map = self.sensor._data.output["height_map"]
@@ -124,7 +254,7 @@ class TaximSimulator(GelSightSimulator):
         return self._indentation_depth
 
     def reset(self, env_ids: Sequence[int] | None = None):
-        """Sets the background tactile rgb image (i.e., no-contact) to the given env_ids.
+        """Writes the no-contact tactile image (simulated undeformed gel) into the env_ids rows of the output.
 
         Assumes that sensor is in no-contact (users responsibility)."""
 
@@ -132,7 +262,15 @@ class TaximSimulator(GelSightSimulator):
             env_ids = self.sensor._ALL_INDICES
 
         self._indentation_depth[env_ids] = 0.0
-        self.tactile_rgb_img[env_ids] = self.background_img
+        self.randomize(env_ids)
+        self._apply_background_randomization()
+
+        out = self._output_buffers.get("tactile_rgb")
+        if out is not None:
+            if self._background_pool is not None and isinstance(env_ids, torch.Tensor):
+                env_ids = env_ids.cpu()  # Taxim can run on another device than the sensor
+            rest_img = self._rest_img[0] if self._background_pool is None else self._rest_img[env_ids]
+            out[env_ids] = rest_img.to(out.device)
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         """Creates an USD attribute for the sensor asset, which can visualize the tactile image.

@@ -42,9 +42,9 @@ You don't need to precompute data. In the standalone scripts you can decide if y
 To do this, first enable tacex_uipc ui extension (see [Guide](tacex_uipc_ui_extension.md)).
 Then
 - select gelpad mesh
-- press `compute tet mesh` button
+- press the `Generate Tet Mesh` button
 - select the sensor case first and then the gelpad mesh (order is important)
-  - then press `compute attachment data`
+  - then press `Create Attachment`
 - save the updated usd file
 
 ![alt text](../_static/tutorials/creating_robot_asset_with_sensors/uipc_gelpad.png)
