@@ -59,6 +59,8 @@ class ManiSkillSimulator(GelSightSimulator):
         """
 
         self.camera = self.sensor.camera
+        # marker layout of the sensor cfg (e.g. detected on the real sensor), else a grid from the marker interval
+        markers = self.sensor.cfg.get_marker_positions(self.cfg.tactile_img_res)
         self.marker_motion_sim: FemBasedMarkerSim = FemBasedMarkerSim(
             self.gelpad_uipc,
             self.sensor,
@@ -66,6 +68,7 @@ class ManiSkillSimulator(GelSightSimulator):
             tactile_img_height=self.cfg.tactile_img_res[1],
             marker_interval_range=self.cfg.marker_interval_range,
             # normalize=True,
+            marker_positions=None if markers is None else markers[0],
         )
 
         self.marker_motion_sim._gen_marker_grid()
@@ -76,7 +79,9 @@ class ManiSkillSimulator(GelSightSimulator):
     def get_output_shape(self, data_type: str) -> tuple[int, ...]:
         if data_type != "marker_motion":
             return super().get_output_shape(data_type)
-        return (2, self.cfg.marker_params.num_markers, 2)
+        positions = self.marker_motion_sim.marker_positions
+        num_markers = self.cfg.marker_params.num_markers if positions is None else len(positions)
+        return (2, num_markers, 2)
 
     def marker_motion_simulation(self):
         """Simulates the marker flow into the sensor's ``marker_motion`` buffer (num_envs, 2, num_markers, 2):

@@ -62,6 +62,35 @@ class TacSLForceFieldCfg:
     )
     """Markers for the tactile points (shown when the sensor's debug visualization is on)."""
 
+    vis_normal_force_max: float = 0.001
+    """Force field image (output ``force_field_image`` and debug window): normal force magnitude shown as fully red.
+    The default is the force at
+    1 mm penetration with ``normal_contact_stiffness = 1``."""
+
+    vis_shear_force_per_cell: float = 0.0005
+    """Force field image: shear force drawn as an arrow one tactile point spacing long."""
+
+    vis_cell_size: int = 16
+    """Force field image: size (px) of one tactile point, i.e. the image has (rows, cols) * vis_cell_size pixels.
+    Small images are much faster to draw."""
+
+    vis_max_arrow_cells: float = 2.0
+    """Force field image: longer arrows are shortened to this length (in tactile point spacings). The drawing cost grows
+    with it."""
+
+    marker_pool_radius_mm: float = 1.0
+    """``marker_force`` (needs the sensor's ``marker_positions``): the forces of the tactile points within this distance of a marker (seen by the camera) are averaged. Markers
+    without such a point have zero force."""
+
+    marker_normal_force_max: float = 0.001
+    """Normal force magnitude which gives a normal part of 1 in ``marker_force``."""
+
+    marker_shear_force_scale: float = 0.0005
+    """Shear force which gives a shear of 1 in ``marker_force``."""
+
+    vis_marker_arrow_px: float = 30.0
+    """Marker force image: length (px) of the arrow of a shear of 1."""
+
     visualize_sdf_closest_pts: bool = False
     """Show the closest points on the contact object instead of the tactile points (debugging)."""
 
@@ -77,7 +106,10 @@ class TacSLSimulatorCfg(GelSightSimulatorCfg):
 
     - optical (``optical_sim_cfg`` + ``"tactile_rgb"``): Taxim-style polynomial rendering (Isaac Lab ``GelsightRender``)
       of the sensor's height map.
-    - force field (``force_field_sim_cfg`` + ``"force_field"``): SDF-based penalty forces at points on the gelpad.
+    - force field (``force_field_sim_cfg`` + ``"force_field"``, ``"marker_force"`` and/or ``"force_field_image"``):
+      SDF-based penalty forces at points on the gelpad, as values per point or per marker and/or drawn as an image
+      (batched on the simulator's device). With ``marker_positions`` in the sensor cfg, the image shows one arrow per
+      marker (camera image layout) instead of the tactile point grid.
 
     Pass the same cfg object to both slots to use both outputs from one simulator instance.
     """

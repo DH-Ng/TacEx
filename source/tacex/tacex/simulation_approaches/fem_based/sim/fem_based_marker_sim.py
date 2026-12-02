@@ -48,6 +48,7 @@ class FemBasedMarkerSim:
         normalize: bool = False,
         num_markers: int = 128,
         camera_distort_coeff: float = 0.0,
+        marker_positions: np.ndarray | None = None,
         **kwargs,
     ):
         """
@@ -58,6 +59,9 @@ class FemBasedMarkerSim:
         param: marker_random_noise: std of Gaussian marker noise, in pixel. caused by CMOS noise and image processing.
         param: loss_tracking_probability: the probability of losing tracking, appled to each marker
         param: normalize: whether to normalize the output marker flow
+        param: marker_positions: fixed marker layout (M, 2) as (x, y) pixels in the tactile image. Replaces the marker
+            grid (interval, rotation, translation, shift and num_markers are then unused); the output has these M markers
+            in this order, a marker which lost tracking stays at its initial position.
         param: marker_flow_size: the size of the output marker flow
 
         The camera intrinsics for projecting the markers into the tactile image are computed from the sensor config
@@ -87,6 +91,7 @@ class FemBasedMarkerSim:
         self.marker_lose_tracking_probability = marker_lose_tracking_probability
         self.normalize = normalize
         self.num_markers = num_markers
+        self.marker_positions = None if marker_positions is None else np.asarray(marker_positions, dtype=np.float64)
 
         # camera frame to gel center
         # NOTE: camera frame follows opencv coordinate system
@@ -104,6 +109,7 @@ class FemBasedMarkerSim:
 
         # self.phong_shading_renderer = PhongShadingRenderer()
         self.curr_marker_pts = None
+        self._fixed_marker_weights = None  # surface triangles and weights of a fixed marker layout, computed once
 
     def get_vertices_world(self):
         v = self.gelpad_obj._data.nodal_pos_w
@@ -218,6 +224,13 @@ class FemBasedMarkerSim:
         return self.transform_world_to_camera_frame(surf_rest, cam_pos_w=cam_pos, cam_quat_w=cam_quat_ros)
 
     def _gen_marker_grid(self):
+        if self.marker_positions is not None:
+            # back-project the pixels onto the gel surface used by _gen_marker_weight (camera frame, in meters)
+            z = float(self.init_surface_vertices_camera[:, 2].max())
+            focal = self.camera_intrinsic[[0, 1], [0, 1]]
+            center = self.camera_intrinsic[:2, 2]
+            return (self.marker_positions - center) / focal * z
+
         marker_interval = (self.marker_interval_range[1] - self.marker_interval_range[0]) * np.random.rand(1)[
             0
         ] + self.marker_interval_range[0]
@@ -301,7 +314,9 @@ class FemBasedMarkerSim:
 
         # check if x,y coor. of markers are plausible
         marker_on_surface = in_hull(marker_pts[:, :2], surface_pts[:, :2])
-        marker_pts = marker_pts[marker_on_surface]
+        if self.marker_positions is None:
+            marker_pts = marker_pts[marker_on_surface]
+        # a fixed layout keeps all markers: outside the surface they follow the nearest triangle
 
         # extract faces of the mesh surface
         # simulation surface triangles (the render mesh may have a different topology, see `RenderMeshCfg`)
@@ -360,6 +375,22 @@ class FemBasedMarkerSim:
 
         return marker_pts_surface_idx, marker_pts_surface_weight
 
+    def _get_fixed_marker_weight(self):
+        """Surface vertex indices and weights of the fixed marker layout, such that the undeformed markers project onto
+        ``marker_positions``."""
+        if self._fixed_marker_weights is None:
+            surface = self.init_surface_vertices_camera.cpu().numpy()
+            focal = self.camera_intrinsic[[0, 1], [0, 1]]
+            center = self.camera_intrinsic[:2, 2]
+            marker_xy = self._gen_marker_grid()
+            # the surface is not exactly flat: back-project again with the depth found at each marker
+            for _ in range(3):
+                idx, weight = self._gen_marker_weight(marker_xy)
+                z = (surface[idx] * weight[..., None]).sum(1)[:, 2:]
+                marker_xy = (self.marker_positions - center) / focal * z
+            self._fixed_marker_weights = self._gen_marker_weight(marker_xy)
+        return self._fixed_marker_weights
+
     @staticmethod
     def compute_camera_intrinsic(sensor: GelSightSensor, img_width: int, img_height: int) -> np.ndarray:
         """Pinhole intrinsics (3, 3) of the sensor camera for an image of ``img_width`` x ``img_height`` pixels.
@@ -404,9 +435,10 @@ class FemBasedMarkerSim:
         return marker_uv
 
     def gen_marker_flow(self):
-        marker_grid = self._gen_marker_grid()
-
-        marker_pts_surface_idx, marker_pts_surface_weight = self._gen_marker_weight(marker_grid)
+        if self.marker_positions is None:
+            marker_pts_surface_idx, marker_pts_surface_weight = self._gen_marker_weight(self._gen_marker_grid())
+        else:
+            marker_pts_surface_idx, marker_pts_surface_weight = self._get_fixed_marker_weight()
 
         init_marker_pts = (
             self.reference_surface_vertices_camera[marker_pts_surface_idx].cpu().numpy()
@@ -419,6 +451,17 @@ class FemBasedMarkerSim:
 
         init_marker_uv = self.gen_marker_uv(init_marker_pts)
         curr_marker_uv = self.gen_marker_uv(self.curr_marker_pts)
+        if self.marker_positions is not None:
+            ret = np.stack([init_marker_uv, curr_marker_uv], axis=0)
+            lost = np.random.rand(ret.shape[1]) < self.marker_lose_tracking_probability
+            ret[1, lost] = ret[0, lost]
+            ret += np.random.randn(*ret.shape) * self.marker_random_noise
+            if self.normalize:
+                ret /= self.tactile_img_width / 2
+                ret -= 1.0
+            self.curr_marker_uv = curr_marker_uv
+            return torch.tensor(ret, device="cuda:0")
+
         marker_mask = np.logical_and.reduce(
             [
                 init_marker_uv[:, 0] > 5,

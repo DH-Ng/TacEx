@@ -1,6 +1,6 @@
 """TacSL simulation approach: wraps Isaac Lab's TacSL visuo-tactile sensor for TacEx.
 
-Two outputs, each enabled by the GelSight sensor's cfg slots and data types:
+Two kinds of outputs, each enabled by the GelSight sensor's cfg slots and data types:
 
 - optical (``"tactile_rgb"``): Isaac Lab's ``GelsightRender`` (Taxim-style polynomial lookup) applied to the sensor's
   height map. TacSL itself renders the difference between a "nominal" (no-contact) depth image and the current one;
@@ -9,7 +9,8 @@ Two outputs, each enabled by the GelSight sensor's cfg slots and data types:
 - force field (``"force_field"``): Isaac Lab's SDF-based penalty forces at a grid of points on the gelpad surface.
   The Isaac Lab code is reused through ``_TacSLForceField``, a ``VisuoTactileSensor`` subclass that is not
   registered as a sensor (no callbacks, no camera); only the tactile point generation is replaced to support
-  TacEx gelpad assets.
+  TacEx gelpad assets. ``"marker_force"`` averages these forces
+  around the gelpad markers, ``"force_field_image"`` draws either as arrows.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import cv2
@@ -35,6 +36,7 @@ from isaaclab_contrib.sensors.tacsl_sensor import VisuoTactileSensor, VisuoTacti
 from isaaclab_contrib.sensors.tacsl_sensor.visuotactile_render import GelsightRender
 
 from ..gelsight_simulator import GelSightSimulator
+from .force_field_image import draw_force_field, draw_marker_force
 
 if TYPE_CHECKING:
     from ...gelsight_sensor import GelSightSensor
@@ -56,6 +58,11 @@ class TacSLSimulator(GelSightSimulator):
         self._rest_img: torch.Tensor | None = None  # no-contact tactile image (height, width, 3)
 
         self._force_field: _TacSLForceField | None = None
+        self._rest_force_image: torch.Tensor | None = None  # force field image without contact
+        self._marker_pos: torch.Tensor | None = None  # (M, 2) marker pixels (x, y), None without markers
+        self._marker_img_res: tuple[int, int] | None = None  # (width, height) the marker pixels refer to
+        self._marker_weights: torch.Tensor | None = None  # (M, P) averages the tactile points around each marker
+        self._shear_to_camera: torch.Tensor | None = None  # (2, 2) tactile frame shear -> camera image (x, y)
 
         self._debug_windows: dict = {}
         self._debug_img_providers: dict = {}
@@ -70,7 +77,8 @@ class TacSLSimulator(GelSightSimulator):
 
     @property
     def force_field_enabled(self) -> bool:
-        return self.sensor.force_field_simulator is self and "force_field" in self.sensor.cfg.data_types
+        requested = {"force_field", "force_field_image", "marker_force"} & set(self.sensor.cfg.data_types)
+        return self.sensor.force_field_simulator is self and bool(requested)
 
     """
     Initialization.
@@ -153,10 +161,87 @@ class TacSLSimulator(GelSightSimulator):
         )
         self._force_field._initialize_force_field()
 
+        markers = self.sensor.cfg.get_marker_positions()
+        if markers is not None:
+            self._initialize_markers(elastomer_prims[0], *markers)
+        elif "marker_force" in self.sensor.cfg.data_types:
+            raise ValueError("TacSL force field: set marker_positions in the sensor cfg to use 'marker_force'.")
+
+        num_pts = self._force_field.num_tactile_points
+        zeros = torch.zeros((1, num_pts), device=self._device)
+        self._rest_force_image = self._render_force_images(zeros, zeros[..., None].expand(-1, -1, 2))[0]
+
+    def _initialize_markers(self, elastomer_prim, positions: np.ndarray, img_res: tuple[int, int]):
+        """Projects the tactile points into the sensor camera (from the poses authored in USD, the camera is rigidly
+        mounted to the gelpad) and sets up the averaging around the markers."""
+        ff_cfg = self.cfg.force_field
+        cam_cfg = self.sensor.cfg.sensor_camera_cfg
+        camera_expr = f"{self.sensor.cfg.prim_path}/{cam_cfg.prim_name}"
+        camera_prim = sim_utils.find_first_matching_prim(camera_expr)
+        if camera_prim is None:
+            raise RuntimeError(f"TacSL marker force: no sensor camera found at '{camera_expr}'.")
+        cache = UsdGeom.XformCache()
+        body_tf = Gf.Transform(cache.GetLocalToWorldTransform(elastomer_prim))
+        body_pose = Gf.Matrix4d().SetRotate(body_tf.GetRotation()).SetTranslateOnly(body_tf.GetTranslation())
+        # row-vector convention: rows 0-2 are the camera axes (OpenGL: x right, y up, -z view), row 3 its position
+        cam_in_body = cache.GetLocalToWorldTransform(camera_prim) * body_pose.GetInverse()
+        cam_in_body = torch.tensor(np.array(cam_in_body), dtype=torch.float32, device=self._device)
+        axes = torch.nn.functional.normalize(cam_in_body[:3, :3], dim=-1)
+        right, down, view = axes[0], -axes[1], -axes[2]
+
+        rel = self._force_field._tactile_pos_local - cam_in_body[3, :3]
+        distance = rel @ view
+        if (distance <= 0).any():
+            raise RuntimeError("TacSL marker force: tactile points lie behind the sensor camera.")
+        self._marker_img_res = img_res
+        width, height = img_res
+        # pinhole camera which sees view_width_m x view_height_m at the gel surface
+        gel_distance = self.sensor.cfg.get_gel_surface_to_camera_distance_m()
+        focal = torch.tensor(
+            [width / cam_cfg.view_width_m, height / cam_cfg.view_height_m], device=self._device
+        ) * gel_distance
+        center = torch.tensor([width / 2, height / 2], device=self._device)
+        self._point_pixels = center + torch.stack([rel @ right, rel @ down], dim=-1) / distance[:, None] * focal
+
+        self._marker_pos = torch.tensor(positions, dtype=torch.float32, device=self._device)
+        mm_per_px = torch.tensor(
+            [cam_cfg.view_width_m * 1000 / width, cam_cfg.view_height_m * 1000 / height], device=self._device
+        )
+        near = torch.cdist(self._marker_pos * mm_per_px, self._point_pixels * mm_per_px) <= ff_cfg.marker_pool_radius_mm
+        count = near.sum(dim=1, keepdim=True)
+        self._marker_weights = near / count.clamp(min=1)
+        if (count == 0).any():
+            logger.warning(
+                f"TacSL marker force: {int((count == 0).sum())} of {len(self._marker_pos)} markers have no tactile point"
+                " within marker_pool_radius_mm, their force stays zero."
+            )
+
+        # tactile frame -> elastomer body frame -> camera image axes
+        quat = self._force_field._tactile_quat_local[:1]
+        basis = torch.eye(3, device=self._device)[:2]
+        tactile_xy = math_utils.quat_apply(quat.expand(2, 4), basis)  # (2, 3) tactile x, y in the body frame
+        self._shear_to_camera = torch.stack([right, down]) @ tactile_xy.T
+
+    def compute_marker_force(self, normal_force: torch.Tensor, shear_force: torch.Tensor) -> torch.Tensor:
+        """Marker forces (B, M, 3) from the tactile point forces (B, P) and (B, P, 2) of the force field.
+
+        Per marker: the mean over the tactile points around it, as shear x (right) and y (down) in the camera image in
+        units of ``marker_shear_force_scale``, and the normal force magnitude in units of ``marker_normal_force_max``,
+        clipped to [0, 1].
+        """
+        ff_cfg = self.cfg.force_field
+        shear = self._marker_weights @ (shear_force @ self._shear_to_camera.T) / ff_cfg.marker_shear_force_scale
+        normal = normal_force.abs() @ self._marker_weights.T / ff_cfg.marker_normal_force_max
+        return torch.cat([shear, normal.clamp(max=1.0)[..., None]], dim=-1)
+
     def get_output_shape(self, data_type: str) -> tuple[int, ...] | dict[str, tuple[int, ...]]:
         if data_type == "tactile_rgb":
             w, h = self.cfg.tactile_img_res
             return (h, w, 3)
+        if data_type == "marker_force":
+            return (len(self._marker_pos), 3)
+        if data_type == "force_field_image":
+            return tuple(self._rest_force_image.shape)
         if data_type == "force_field":
             num_pts = self._force_field.num_tactile_points
             return {
@@ -206,19 +291,69 @@ class TacSLSimulator(GelSightSimulator):
         return img
 
     def force_field_simulation(self):
-        """Simulates the force field into the sensor's ``force_field`` buffer (dict of tensors, updated in place).
+        """Simulates the force field into the sensor's requested buffers (updated in place).
 
-        Keys: ``points_pos_w`` (N, P, 3) tactile point positions in the world frame [m];
+        ``force_field`` (dict of tensors): ``points_pos_w`` (N, P, 3) tactile point positions in the world frame [m];
         ``penetration_depth`` (N, P) [m]; ``normal_force`` (N, P) and ``shear_force`` (N, P, 2) in the tactile frame
         (z = contact normal), in the units of the penalty stiffnesses.
+
+        ``marker_force`` (N, M, 3): see :meth:`compute_marker_force`.
+
+        ``force_field_image`` (N, height, width, 3) in [0, 1]: see :meth:`_render_force_images`.
         """
         ff = self._force_field
         ff._update_force_field(slice(None))
-        out = self._output_buffers["force_field"]
-        out["points_pos_w"][:] = ff._data.tactile_points_pos_w
-        out["penetration_depth"][:] = ff._data.penetration_depth
-        out["normal_force"][:] = ff._data.tactile_normal_force
-        out["shear_force"][:] = ff._data.tactile_shear_force
+        if "force_field" in self._output_buffers:
+            out = self._output_buffers["force_field"]
+            out["points_pos_w"][:] = ff._data.tactile_points_pos_w
+            out["penetration_depth"][:] = ff._data.penetration_depth
+            out["normal_force"][:] = ff._data.tactile_normal_force
+            out["shear_force"][:] = ff._data.tactile_shear_force
+        if "marker_force" in self._output_buffers:
+            out = self._output_buffers["marker_force"]
+            out[:] = self.compute_marker_force(ff._data.tactile_normal_force, ff._data.tactile_shear_force).to(out.device)
+        if "force_field_image" in self._output_buffers:
+            out = self._output_buffers["force_field_image"]
+            images = self._render_force_images(ff._data.tactile_normal_force, ff._data.tactile_shear_force)
+            out[:] = images.to(out.device)
+
+    def _render_force_images(self, normal_force: torch.Tensor, shear_force: torch.Tensor) -> torch.Tensor:
+        """RGB images (B, rows * res, cols * res, 3) in [0, 1] of the forces (B, P) and (B, P, 2).
+
+        With markers (sensor cfg ``marker_positions``): one arrow per marker showing :meth:`compute_marker_force`, of size
+        (B, marker image height, width, 3).
+
+        Else one arrow per tactile point, with (rows, cols) = ``force_field.tactile_array_size``: rows and cols follow
+        the first and second in-plane axis of the elastomer body frame. The arrow is the shear force, in the image
+        directions of those axes; its color goes from green (no normal force) to red (``vis_normal_force_max``).
+        """
+        ff_cfg = self.cfg.force_field
+        if self._marker_pos is not None:
+            return self._draw_markers(self.compute_marker_force(normal_force, shear_force))
+        shape = (len(normal_force), *ff_cfg.tactile_array_size)
+        # tactile frame -> image directions (down, right)
+        shear = (shear_force @ self._force_field.shear_to_grid.T).view(*shape, 2)
+        return draw_force_field(
+            # the normal force is negative (it points into the gelpad), the color uses its magnitude
+            (normal_force.abs() / ff_cfg.vis_normal_force_max).clamp(max=1.0).view(shape),
+            shear / ff_cfg.vis_shear_force_per_cell,
+            cell_size=ff_cfg.vis_cell_size,
+            max_arrow_cells=ff_cfg.vis_max_arrow_cells,
+        )
+
+    def _draw_markers(self, marker_force: torch.Tensor) -> torch.Tensor:
+        ff_cfg = self.cfg.force_field
+        return draw_marker_force(
+            marker_force,
+            self._marker_pos,
+            self._marker_img_res,
+            arrow_px=ff_cfg.vis_marker_arrow_px,
+            max_arrow=ff_cfg.vis_max_arrow_cells,
+        )
+
+    def no_contact_images(self) -> tuple[torch.Tensor, torch.Tensor]:
+        index = torch.zeros(self.sensor._num_envs, dtype=torch.long, device=self._rest_img.device)
+        return self._rest_img[None], index
 
     def compute_indentation_depth(self) -> torch.Tensor:
         """Deepest point of the height map (mm), same as the sensor's default."""
@@ -231,6 +366,11 @@ class TacSLSimulator(GelSightSimulator):
         if "tactile_rgb" in self._output_buffers:
             out = self._output_buffers["tactile_rgb"]
             out[idx] = self._rest_img.to(out.device)
+        if "force_field_image" in self._output_buffers:
+            out = self._output_buffers["force_field_image"]
+            out[idx] = self._rest_force_image.to(out.device)
+        if "marker_force" in self._output_buffers:
+            self._output_buffers["marker_force"][idx] = 0.0
         if "force_field" in self._output_buffers:
             for key in ("penetration_depth", "normal_force", "shear_force"):
                 self._output_buffers["force_field"][key][idx] = 0.0
@@ -250,25 +390,47 @@ class TacSLSimulator(GelSightSimulator):
     def _debug_vis_callback(self, event):
         if self._force_field is not None:
             self._force_field._debug_vis_callback(event)
-        if self.optical_enabled and self.sensor.prim_view is not None:
-            self._update_tactile_rgb_windows()
+        if self.sensor.prim_view is None:
+            return
+        if self.optical_enabled:
+            self._update_debug_windows(("tactile_rgb",), "tacsl_rgb", self._get_tactile_rgb_image)
+        if self.force_field_enabled:
+            self._update_debug_windows(
+                ("force_field", "force_field_image", "marker_force"),
+                "tacsl_force_field",
+                self._get_force_field_debug_image,
+            )
 
-    def _update_tactile_rgb_windows(self):
-        """Shows the tactile RGB image of every sensor whose USD attribute ``debug_tactile_rgb`` is on."""
+    def _get_tactile_rgb_image(self, env_id: int) -> np.ndarray:
+        return _to_uint8(self._output_buffers["tactile_rgb"][env_id])
+
+    def _get_force_field_debug_image(self, env_id: int) -> np.ndarray:
+        if "force_field_image" in self._output_buffers:
+            return _to_uint8(self._output_buffers["force_field_image"][env_id])
+        env = [env_id]
+        if "marker_force" in self._output_buffers:
+            return _to_uint8(self._draw_markers(self._output_buffers["marker_force"][env].to(self._device))[0])
+        out = self._output_buffers["force_field"]
+        images = self._render_force_images(
+            out["normal_force"][env].to(self._device), out["shear_force"][env].to(self._device)
+        )
+        return _to_uint8(images[0])
+
+    def _update_debug_windows(self, data_types: tuple[str, ...], title: str, get_image: Callable[[int], np.ndarray]):
+        """Shows ``get_image(i)`` (RGB uint8) for every sensor with a USD attribute ``debug_<data_type>`` turned on."""
         import omni.ui
 
-        w, h = self.cfg.tactile_img_res
         for i, prim in enumerate(self.sensor.prim_view.prims):
-            key = str(i)
-            attr = prim.GetAttribute("debug_tactile_rgb")
-            if attr and attr.Get():
+            key = (title, i)
+            attrs = (prim.GetAttribute(f"debug_{data_type}") for data_type in data_types)
+            if any(attr and attr.Get() for attr in attrs):
+                frame = cv2.cvtColor(get_image(i), cv2.COLOR_RGB2RGBA)
+                h, w = frame.shape[:2]
                 if key not in self._debug_windows:
                     self._debug_windows[key] = omni.ui.Window(
-                        self.sensor.prim_view.prim_paths[i] + "/tacsl_rgb", width=w, height=h
+                        f"{self.sensor.prim_view.prim_paths[i]}/{title}", width=w, height=h
                     )
                     self._debug_img_providers[key] = omni.ui.ByteImageProvider()
-                frame = (self._output_buffers["tactile_rgb"][i].clamp(0, 1) * 255).to(torch.uint8).cpu().numpy()
-                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2RGBA)
                 with self._debug_windows[key].frame:
                     self._debug_img_providers[key].set_bytes_data(frame.flatten().data, [w, h])
                     omni.ui.ImageWithProvider(self._debug_img_providers[key])
@@ -283,7 +445,8 @@ class _TacSLForceField(VisuoTactileSensor):
     ``VisuoTactileSensor.__init__`` is deliberately not called: this object is not a sensor (no SensorBase callbacks,
     no camera). It only provides the attributes the reused methods read (see ``VisuoTactileSensor.__init__``):
     ``_initialize_force_field``, ``_create_physx_views``, ``_update_force_field`` and the force computation, as well as
-    the tactile point markers. ``_generate_tactile_points`` is replaced (see there).
+    the tactile point markers. ``_generate_tactile_points`` is replaced (see there), and the contact object's SDF view
+    is wrapped (see :class:`_BodyFrameSdfView`).
     """
 
     def __init__(self, cfg: TacSLForceFieldCfg, elastomer_prim, num_envs: int, device: str, physics_sim_view):  # noqa: D107
@@ -303,9 +466,35 @@ class _TacSLForceField(VisuoTactileSensor):
         self._contact_object_sdf_view = None
         self._tactile_visualizer = None
         self.num_tactile_points = 0
+        self.shear_to_grid = None  # (2, 2): shear in the tactile frame -> along the (rows, cols) grid axes
 
     def __del__(self):
         pass  # not registered as a sensor, nothing to unsubscribe
+
+    def _create_physx_views(self) -> None:
+        """TacSL's views, with the contact object's SDF queried in its rigid body frame."""
+        super()._create_physx_views()
+        if self.cfg.contact_object_prim_path_expr is None:
+            return
+        mesh_prim, body_prim = self._find_contact_object_components()
+        # the same mesh and body in every env, in env order (like the views)
+        mesh_path = mesh_prim.GetPath().pathString.replace("env_0", "env_.*")
+        body_path = body_prim.GetPath().pathString.replace("env_0", "env_.*")
+        meshes = sim_utils.find_matching_prims(mesh_path)
+        bodies = sim_utils.find_matching_prims(body_path)
+        if len(meshes) != self._num_envs or len(bodies) != self._num_envs:
+            raise RuntimeError(
+                f"TacSL force field: found {len(meshes)} contact meshes for '{mesh_path}' and {len(bodies)} bodies for"
+                f" '{body_path}', expected {self._num_envs} of each (one per env)."
+            )
+        mesh_to_body = np.stack([_mesh_to_body_transform(mesh, body) for mesh, body in zip(meshes, bodies, strict=True)])
+        mesh_to_body = torch.tensor(mesh_to_body, dtype=torch.float32, device=self._device)
+        # row-vector convention -> p_body = linear @ p_mesh + translation
+        self._contact_object_sdf_view = _BodyFrameSdfView(
+            self._contact_object_sdf_view,
+            linear=mesh_to_body[:, :3, :3].transpose(1, 2),
+            translation=mesh_to_body[:, 3, :3],
+        )
 
     def _generate_tactile_points(self, num_divs: list, margin: float, visualize: bool):
         """Generates the tactile point grid on the gelpad surface (in the elastomer body frame).
@@ -387,10 +576,49 @@ class _TacSLForceField(VisuoTactileSensor):
         rot[a, 0] = -1.0  # x = -e_a
         rot[b, 1] = -tip_sign  # y = -sign * e_b  (keeps the frame right-handed)
         rot[slim_axis, 2] = tip_sign  # z = sign * e_slim
+        self.shear_to_grid = torch.tensor(rot[axes, :2], dtype=torch.float32, device=self._device)
         quat = math_utils.quat_from_matrix(torch.tensor(rot, dtype=torch.float32, device=self._device))
         self._tactile_quat_local = quat.unsqueeze(0).repeat(self.num_tactile_points, 1)
 
         logger.info(f"TacSL force field: {self.num_tactile_points} tactile points on '{mesh_prim.GetPath()}'.")
+
+
+class _BodyFrameSdfView:
+    """PhysX SDF view queried with points in the rigid body frame.
+
+    The PhysX view expects points in the frame of the collision mesh, in its unscaled units, and returns distances in
+    these units. TacSL passes points in the body frame (m), which is only the same if the mesh has no scale, offset or
+    rotation relative to its body. Distances are exact for a uniform scale, and a first order approximation (from the
+    surface normal) for a non-uniform one.
+    """
+
+    def __init__(self, view, linear: torch.Tensor, translation: torch.Tensor):
+        """``p_body = linear @ p_mesh + translation``, per env: (N, 3, 3) and (N, 3)."""
+        self._view = view
+        self._inverse = torch.linalg.inv(linear)
+        self._translation = translation
+        self._mean_scale = torch.linalg.det(linear).abs() ** (1.0 / 3.0)
+
+    def get_sdf_and_gradients(self, points: torch.Tensor) -> torch.Tensor:
+        """(N, P, 4) for points (N, P, 3) in the body frame: unit gradient in the body frame and signed distance (m)."""
+        points_mesh = (points - self._translation[:, None, :]) @ self._inverse.transpose(1, 2)
+        result = self._view.get_sdf_and_gradients(points_mesh)
+        # normals transform with the inverse transpose; its length converts the distance
+        normal = torch.nn.functional.normalize(result[..., :3], dim=-1) @ self._inverse
+        length = torch.linalg.vector_norm(normal, dim=-1)
+        # no gradient (e.g. deep inside, equally far from the surface): mean scale
+        scale = torch.where(length > 1e-9, 1.0 / length.clamp(min=1e-9), self._mean_scale[:, None])
+        gradient = normal / length.clamp(min=1e-9)[..., None]
+        return torch.cat([gradient, (result[..., 3] * scale)[..., None]], dim=-1)
+
+
+def _mesh_to_body_transform(mesh_prim, body_prim) -> np.ndarray:
+    """4x4 transform (row-vector convention) from mesh points to the body frame (without the body's scale, like physics
+    poses)."""
+    cache = UsdGeom.XformCache()
+    body_tf = Gf.Transform(cache.GetLocalToWorldTransform(body_prim))
+    body_pose = Gf.Matrix4d().SetRotate(body_tf.GetRotation()).SetTranslateOnly(body_tf.GetTranslation())
+    return np.array(cache.GetLocalToWorldTransform(mesh_prim) * body_pose.GetInverse())
 
 
 def _mesh_in_body_frame(mesh_prim, body_prim) -> tuple[np.ndarray, np.ndarray]:
@@ -406,12 +634,14 @@ def _mesh_in_body_frame(mesh_prim, body_prim) -> tuple[np.ndarray, np.ndarray]:
         faces.extend([poly[0], poly[k], poly[k + 1]] for k in range(1, count - 1))
         start += count
 
-    cache = UsdGeom.XformCache()
-    body_tf = Gf.Transform(cache.GetLocalToWorldTransform(body_prim))
-    body_pose = Gf.Matrix4d().SetRotate(body_tf.GetRotation()).SetTranslateOnly(body_tf.GetTranslation())
-    mesh_to_body = np.array(cache.GetLocalToWorldTransform(mesh_prim) * body_pose.GetInverse())  # row-vector conv.
+    mesh_to_body = _mesh_to_body_transform(mesh_prim, body_prim)
     points_h = np.hstack([points, np.ones((len(points), 1))])
     return (points_h @ mesh_to_body)[:, :3], np.asarray(faces, dtype=np.int64)
+
+
+def _to_uint8(image: torch.Tensor) -> np.ndarray:
+    """Image with values in [0, 1] as a uint8 numpy array."""
+    return (image.clamp(0, 1) * 255).to(torch.uint8).cpu().numpy()
 
 
 def _load_background(path: str) -> np.ndarray:

@@ -69,6 +69,8 @@ class FOTSMarkerSimulator(GelSightSimulator):
 
         # tactile rgb image without indentation
         bg_img = self._taxim.background_img.movedim(0, 2).cpu().numpy()
+        # marker layout of the sensor cfg (e.g. detected on the real sensor), else the grid of marker_params
+        markers = self.sensor.cfg.get_marker_positions(self.cfg.tactile_img_res)
         self.marker_motion_sim = MarkerMotion(
             frame0_blur=bg_img,
             mm2pix=self.cfg.mm_to_pixel,
@@ -79,6 +81,7 @@ class FOTSMarkerSimulator(GelSightSimulator):
             lamb=[0.00125, 0.00021, 0.00038],
             x0=self.cfg.marker_params.x0,
             y0=self.cfg.marker_params.y0,
+            marker_positions=None if markers is None else markers[0],
         )
 
         self.init_marker_pos = np.stack(
@@ -108,7 +111,11 @@ class FOTSMarkerSimulator(GelSightSimulator):
     def get_output_shape(self, data_type: str) -> tuple[int, ...]:
         if data_type != "marker_motion":
             return super().get_output_shape(data_type)
-        return (2, self.cfg.marker_params.num_markers, 2)
+        # marker_params.num_markers for the default grid, else the number of marker positions of the sensor cfg
+        num_markers = self.cfg.marker_params.num_markers
+        if self.sensor.cfg.marker_positions is not None:
+            num_markers = len(self.init_marker_pos)
+        return (2, num_markers, 2)
 
     def marker_motion_simulation(self):
         """Simulates the marker positions into the sensor's ``marker_motion`` buffer (num_envs, 2, num_markers, 2):
