@@ -45,9 +45,10 @@ import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation, RigidObject
 from isaaclab.utils import configclass
+from isaacsim.core.simulation_manager import SimulationManager
 from isaaclab.sim.utils import find_matching_prim_paths
 
-from uipc import Animation, builtin, view
+from uipc import Animation, Matrix4x4, builtin, view
 from uipc.constitution import (
     AffineBodyConstitution,
     ElasticModuli,
@@ -55,10 +56,12 @@ from uipc.constitution import (
     SoftVertexStitch,
     SoftVertexTriangleStitch,
 )
+from uipc.core import AffineBodyStateAccessorFeature
 from uipc.geometry import closest_vertex_triangle_pairs, extract_surface, label_surface, label_triangle_orient, tetmesh
 from uipc.unit import MPa
 
 from ...utils import MeshGenerator, TetMeshCfg
+from .reaction import body_com_position_w, contact_forces, lumped_vertex_masses
 from .geometric_attachment import _collision_prims, _to_world, _world_matrix, compute_attachment_data_geometric
 
 if TYPE_CHECKING:
@@ -138,6 +141,10 @@ class UipcIsaacCarrierAttachments:
         self.isaaclab_rigid_object = isaaclab_rigid_object
         self.rigid_body_id = None
         self._is_initialized = False
+        self._vertex_masses: np.ndarray | None = None  # of the soft body, see `compute_reaction_wrench`
+        # created on first use, see `write_default_state_to_sim`
+        self._state_accessor = None
+        self._state_geo = None
 
         body_path = cfg.isaaclab_rigid_body_prim_path + (f"/.*{cfg.body_name}" if cfg.body_name else "")
         soft_points = np.asarray(uipc_object.uipc_meshes[0].positions().view()).reshape(-1, 3)
@@ -222,6 +229,9 @@ class UipcIsaacCarrierAttachments:
             f" {carrier_tets.shape[0]} tets ({cfg.carrier_shape})"
         )
 
+        # lets the object reset the carrier along with itself, see `UipcDeformableObject.write_default_state_to_sim`
+        uipc_object.carrier_attachment = self
+
         self._create_animation()
         timeline = omni.timeline.get_timeline_interface().get_timeline_event_stream()
         self._initialize_handle = timeline.create_subscription_to_pop_by_type(
@@ -271,6 +281,69 @@ class UipcIsaacCarrierAttachments:
         """Where the attached soft body vertices should be (world), given the current body pose."""
         T = self.aim_transform()
         return self.attachment_points_init_pos @ T[:3, :3].T + T[:3, 3]
+
+    """
+    Operations.
+    """
+
+    def write_default_state_to_sim(self, default_nodal_pos_w: torch.Tensor) -> torch.Tensor:
+        """Teleports the carrier to the current pose of the Isaac body, with zero velocity.
+
+        The soft body has to be moved along. Hence, use :meth:`UipcDeformableObject.write_default_state_to_sim` of the
+        attached object, which calls this method.
+
+        Args:
+            default_nodal_pos_w: Vertex positions of the soft body at spawn, in world frame. Shape is (V, 3).
+
+        Returns:
+            The vertex positions in world frame for the current pose of the Isaac body. Shape is (V, 3).
+        """
+        # update the link poses, in case the joint state was written without stepping the simulation
+        if isinstance(self.isaaclab_rigid_object, Articulation):
+            SimulationManager.get_physics_sim_view().update_articulations_kinematic()
+        transform = self.aim_transform()  # motion of the body since spawn
+
+        if self._state_geo is None:
+            self._state_accessor = self.uipc_sim.world.features().find(AffineBodyStateAccessorFeature)
+            body_offset = self.carrier_slot.geometry().meta().find(builtin.backend_abd_body_offset).view()
+            self._state_geo = self._state_accessor.create_geometry(body_offset=body_offset, body_count=1)
+            self._state_geo.instances().create(builtin.transform, Matrix4x4.Zero())
+            self._state_geo.instances().create(builtin.velocity, Matrix4x4.Zero())
+
+        # the carrier points are given in world at spawn -> the body motion is the carrier's transform
+        view(self._state_geo.transforms())[0] = transform
+        view(self._state_geo.instances().find(builtin.velocity))[:] = 0.0
+        self._state_accessor.copy_from(self._state_geo)
+        self.uipc_sim.world.retrieve()
+
+        transform = torch.as_tensor(transform, dtype=default_nodal_pos_w.dtype, device=default_nodal_pos_w.device)
+        return default_nodal_pos_w @ transform[:3, :3].T + transform[:3, 3]
+
+    def compute_reaction_wrench(self) -> tuple[np.ndarray, np.ndarray]:
+        """Wrench which the soft body exerts on the Isaac body through the carrier, in the last step.
+
+        Computed on the soft body: the contact forces on it plus its weight (its small inertia is neglected). The
+        carrier's constraint is not used for this: the carrier is heavy and held stiffly, so that the solver tolerance
+        results in large force errors while the robot moves.
+
+        Returns:
+            Force and torque about the center of mass of the body, both in world frame. Shape is (3,).
+        """
+        obj = self.uipc_object
+        if self._vertex_masses is None:
+            self._vertex_masses = lumped_vertex_masses(obj.uipc_meshes[0], obj.cfg.mass_density)
+        x = np.array(obj._sim_nodal_positions_w(), dtype=np.float64)
+        forces = self._vertex_masses[:, None] * np.asarray(self.uipc_sim.cfg.gravity, dtype=np.float64)
+
+        offset = int(np.asarray(obj.global_vertex_offset).reshape(-1)[0])
+        contact = contact_forces(self.uipc_sim)[offset : offset + x.shape[0]]
+        forces[: contact.shape[0]] += contact
+
+        com = body_com_position_w(self.isaaclab_rigid_object, self.rigid_body_id)
+        return forces.sum(axis=0), np.cross(x - com, forces).sum(axis=0)
+
+    def reset_reaction_wrench(self):
+        """Nothing to forget: the wrench only depends on the last UIPC step."""
 
     """
     Internal helpers.

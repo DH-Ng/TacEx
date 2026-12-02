@@ -51,7 +51,8 @@ def main():
     env_cfg.scene.num_envs = 1
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     env_cfg.gsmini.debug_vis = args_cli.debug_vis
-    env_cfg.carrier_cfg.debug_vis = args_cli.debug_vis  # render the UIPC carrier body
+    # render the UIPC carrier body
+    env_cfg.robot.uipc_objects["gelpad"].constraint_cfg.debug_vis = args_cli.debug_vis
 
     env = BallRollingUIPCCarrierEnv(env_cfg)
 

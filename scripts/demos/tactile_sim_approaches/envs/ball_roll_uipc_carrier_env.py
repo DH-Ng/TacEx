@@ -15,10 +15,7 @@ from isaaclab.utils import configclass
 
 from tacex import GelSightSensor, TacExUipcRobot
 from tacex_uipc.objects import UipcRigidObject
-from tacex_uipc.objects.constraints.uipc_carrier_attachment import (
-    UipcIsaacCarrierAttachments,
-    UipcIsaacCarrierAttachmentsCfg,
-)
+from tacex_uipc.objects.constraints.uipc_carrier_attachment import UipcIsaacCarrierAttachmentsCfg
 
 from .ball_roll_uipc_env import BallRollingUIPCEnv
 from .ball_roll_uipc_env_cfg import BallRollingUIPCEnvCfg
@@ -26,16 +23,12 @@ from .ball_roll_uipc_env_cfg import BallRollingUIPCEnvCfg
 
 @configclass
 class BallRollingUIPCCarrierEnvCfg(BallRollingUIPCEnvCfg):
-    carrier_cfg: UipcIsaacCarrierAttachmentsCfg = UipcIsaacCarrierAttachmentsCfg(
-        isaaclab_rigid_body_prim_path="/World/envs/env_.*/Robot",
-        body_name="gelsight_mini_case",
-    )
-
     def __post_init__(self):
         if hasattr(super(), "__post_init__"):
             super().__post_init__()
-        # the gel is attached by the carrier, not by a constraint on its vertices
-        gelpad_cfg = self.robot.uipc_objects["gelpad"].replace(constraint_cfg=None)
+        # the gel is attached by a carrier (created by the robot), not by a constraint on its vertices
+        carrier_cfg = UipcIsaacCarrierAttachmentsCfg(body_name="gelsight_mini_case")
+        gelpad_cfg = self.robot.uipc_objects["gelpad"].replace(constraint_cfg=carrier_cfg)
         self.robot = self.robot.replace(uipc_objects={**self.robot.uipc_objects, "gelpad": gelpad_cfg})
 
 
@@ -77,13 +70,9 @@ class BallRollingUIPCCarrierEnv(BallRollingUIPCEnv):
         light_cfg.func("/World/Light", light_cfg)
 
         # --- UIPC simulation setup ---
-        # the gelpad (cfg.robot.uipc_objects) is created by the robot, without a constraint on its vertices
+        # the gelpad and its carrier (cfg.robot.uipc_objects) are created by the robot
         self._uipc_gelpad = self._robot.uipc_objects["gelpad"]
         self.object = UipcRigidObject(self.cfg.ball)
-        # carrier last: it registers its surface vertices after all other UIPC objects
-        self._carrier = UipcIsaacCarrierAttachments(
-            self.cfg.carrier_cfg, self._uipc_gelpad, isaaclab_rigid_object=self._robot
-        )
 
         # sensors
         self._ee_frame = FrameTransformer(ee_frame_cfg)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import pathlib
+from collections.abc import Callable
 
 import omni.log
 import omni.usd
@@ -237,6 +238,9 @@ class UipcSim:
         # index in `_fabric_meshes` -> uipc object with a separate render mesh (see `RenderMeshCfg`)
         self._render_mesh_owners: dict[int, UipcObject] = {}
         self.uipc_objects: list[UipcObject] = []
+        # run by `setup_sim` before the world is initialized (see `add_pre_setup_callback`)
+        self._pre_setup_callbacks: list[Callable[[], None]] = []
+        self._post_step_callbacks: list[Callable[[], None]] = []
 
         self.stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
 
@@ -273,7 +277,21 @@ class UipcSim:
                 continue
         raise RuntimeError(f"Could not create a UIPC workspace directory in {root}.")
 
+    def add_pre_setup_callback(self, callback: Callable[[], None]):
+        """Calls ``callback`` in :meth:`setup_sim`, after all objects are created and before the world is initialized.
+
+        E.g. for attachments which have to be created after all other UIPC objects.
+        """
+        self._pre_setup_callbacks.append(callback)
+
+    def add_post_step_callback(self, callback: Callable[[], None]):
+        """Calls ``callback`` after every :meth:`step`, once the new state is retrieved."""
+        self._post_step_callbacks.append(callback)
+
     def setup_sim(self):
+        while self._pre_setup_callbacks:
+            self._pre_setup_callbacks.pop(0)()
+
         self.world.init(self.scene)
         self.world.retrieve()
 
@@ -295,6 +313,8 @@ class UipcSim:
     def step(self, dt=0):
         self.world.advance()
         self.world.retrieve()
+        for callback in self._post_step_callbacks:
+            callback()
 
     def reset(self):
         # self.world.recover(0) # go back to frame 0

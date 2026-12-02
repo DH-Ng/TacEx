@@ -196,6 +196,8 @@ class UipcObject(AssetBase):
         self.uipc_scene_objects.append(obj)
 
         # add constraints
+        # set by `UipcIsaacCarrierAttachments`, which is created separately from the object
+        self.carrier_attachment = None
         self.constraint: UipcConstraint = None
         if type(self.cfg.constraint_cfg) is UipcConstraintCfg:
             self.constraint: UipcConstraint = UipcConstraint(self.cfg.constraint_cfg, self)
