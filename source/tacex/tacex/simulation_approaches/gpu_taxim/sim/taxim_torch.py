@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import math
 import numpy as np
 import torch
 import warnings
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from torch.nn.functional import conv2d
@@ -13,6 +15,7 @@ from torchvision.transforms import InterpolationMode
 from torchvision.transforms.functional import resize
 
 from .calibration import CALIB_GELSIGHT
+from .stretched_sheet import stretched_sheet
 from .taxim_impl import ArrayType, TaximImpl
 
 
@@ -73,16 +76,21 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
             # Polynomial calibration file
             data = np.load(str(calib_folder / "polycalib.npz"))
             # The order of RGB in the data got mixed up: grad_b and grad_r are switched
-            self.__poly_grad = (
+            poly_grad = (
                 torch.from_numpy(np.stack([data["grad_b"], data["grad_g"], data["grad_r"]], axis=0) / 255)
                 .float()
                 .to(device)
             )
+            # Intensity change relative to the flat gel (channel, magnitude, direction, feature): a flat gel renders
+            # exactly the background image. At zero slope the direction is meaningless, hence the mean over directions
+            # as reference and an all zero first magnitude bin.
+            self.__poly_grad = poly_grad - poly_grad[:, 0].mean(dim=1)[:, None, None]
+            self.__poly_grad[:, 0] = 0.0
 
             gel_map = self.__np_img_to_torch(np.load(str(calib_folder / "gelmap.npy")), has_channels=False)
             gel_map = (
                 self.__gaussian_blur(gel_map, self.sim_params.deform_final_sigma(gel_map.shape[1:]))[0]
-                * self.sensor_params.pixmm
+                * self.sensor_params.gelmap_pixmm
             )
 
             # Normalize gel map to have a maximum of 0
@@ -91,7 +99,15 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
 
             data_file = np.load(str(calib_folder / "dataPack.npz"), allow_pickle=True)
             f0 = self.__bgr_to_rgb(self.__np_img_to_torch(data_file["f0"] / 255))
-            self.__bg_proc = self.__process_initial_frame(f0)
+            # processed calibration background, the intensity changes of the polynomial table are relative to its sensor
+            self.__bg_cal = self.__process_initial_frame(f0)
+            # custom background (3xHxW or Nx3xHxW), None means the calibration background is used
+            self.__bg_custom: torch.Tensor | None = None
+            self.__bg_mode = "multiplicative"
+            # (background, gain) per render shape
+            self.__bg_cache: dict[tuple[int, int], tuple[torch.Tensor, torch.Tensor | None]] = {}
+            # contact-free intensity changes of a curved gel per render shape
+            self.__rest_intensity_cache: dict[tuple[int, int], torch.Tensor | None] = {}
 
             # Shadow calibration
             self.__shadow_depth_0 = 0.4
@@ -127,14 +143,82 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
 
             self.__get_gel_map_cached = lru_cache(self.__get_gel_map)
             self.__get_precomputed_features_cached = lru_cache(self.__get_precomputed_features)
-            self.__get_background_img_cached = lru_cache(self.__get_background_img)
 
     @property
-    def background_img(self):
-        return self.__get_background_img_cached((self.height, self.width))
+    def background_img(self) -> torch.Tensor:
+        """The 3xHxW background image. With per-env backgrounds, the one of the first env."""
+        bg = self.__get_background((self.height, self.width))[0]
+        return bg[0] if bg.dim() == 4 else bg
 
-    def __get_background_img(self, shape: tuple[int, int]) -> torch.Tensor:
-        return resize(self.__bg_proc, list(shape), interpolation=InterpolationMode.BILINEAR)
+    def set_background(
+        self,
+        img: torch.Tensor | None,
+        mode: str = "multiplicative",
+        env_ids: Sequence[int] | torch.Tensor | None = None,
+        process: bool = True,
+    ):
+        """
+        Replaces the background image, i.e. the image of the sensor without contact.
+
+        :param img:     RGB image(s) with values in [0, 1] of shape 3xHxW (shared by all height maps) or Nx3xHxW (one
+                        per height map of a batch of size N). `None` restores the calibration background.
+        :param mode:    How the intensity changes caused by contact are combined with the background.
+                        "multiplicative" scales them with the brightness of the new background relative to the
+                        calibration background (per pixel and channel). "additive" adds them unchanged.
+        :param env_ids: If given, only these entries of the current Nx3xHxW backgrounds are replaced. `img` then has
+                        the shape len(env_ids)x3xHxW and the same HxW as the current backgrounds.
+        :param process: Whether to apply the same preprocessing as for the calibration frame.
+        """
+        if mode not in ("multiplicative", "additive"):
+            raise ValueError(f"Unknown background mode: {mode}")
+        if img is None:
+            if env_ids is not None:
+                raise ValueError("env_ids requires an image.")
+            self.__bg_custom = None
+        else:
+            if img.dim() not in (3, 4) or img.shape[-3] != 3:
+                raise ValueError(f"Expected a 3xHxW or Nx3xHxW image, got {tuple(img.shape)}.")
+            img = img.to(self.device).float()
+            if process:
+                with torch.no_grad():
+                    if img.dim() == 3:
+                        img = self.__process_initial_frame(img)
+                    else:
+                        img = torch.stack([self.__process_initial_frame(e) for e in img])
+            if env_ids is None:
+                self.__bg_custom = img.clone()
+            else:
+                if self.__bg_custom is None or self.__bg_custom.dim() != 4 or mode != self.__bg_mode:
+                    raise ValueError("env_ids requires per-env backgrounds with the same mode to be set already.")
+                self.__bg_custom[env_ids] = img
+        self.__bg_mode = mode
+        self.__bg_cache.clear()
+
+    def __get_background(self, shape: tuple[int, int]) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """
+        :return: The background at the given shape and the factor for the contact intensity changes (None means 1).
+        """
+        if shape not in self.__bg_cache:
+            bg_cal = resize(self.__bg_cal, list(shape), interpolation=InterpolationMode.BILINEAR)
+            bg, gain = bg_cal, None
+            if self.__bg_custom is not None:
+                bg = resize(self.__bg_custom, list(shape), interpolation=InterpolationMode.BILINEAR)
+                if self.__bg_mode == "multiplicative":
+                    # the lower bound avoids amplifying noise where the calibration background is nearly black
+                    gain = bg / torch.clip(bg_cal, min=0.05)
+            self.__bg_cache[shape] = (bg, gain)
+        return self.__bg_cache[shape]
+
+    def __composite(self, delta: torch.Tensor) -> torch.Tensor:
+        """
+        Combines the contact intensity changes (Bx3xHxW) with the background.
+        """
+        bg, gain = self.__get_background((delta.shape[-2], delta.shape[-1]))
+        if bg.dim() == 4 and bg.shape[0] != delta.shape[0]:
+            raise ValueError(f"Got {bg.shape[0]} backgrounds for a batch of {delta.shape[0]} height maps.")
+        if gain is not None:
+            delta = delta * gain
+        return delta + bg
 
     def __get_precomputed_features(self, shape: tuple[int, int]) -> torch.Tensor:
         yy, xx = torch.meshgrid(
@@ -177,6 +261,7 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         with_shadow: bool = True,
         press_depth: float | None = None,
         orig_hm_fmt: bool = False,
+        deformation: dict[str, torch.Tensor] | None = None,
     ) -> ArrayType:
         with torch.no_grad():
             batch_shape = height_map.shape[:-2]
@@ -188,8 +273,11 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
             if press_depth is not None:
                 height_map = self.__get_shifted_height_map(press_depth, height_map)
 
+            if deformation is not None:
+                self.__check_deformation(deformation, height_map.shape[0])
+
             # simulate tactile images
-            sim_img = self.__render(height_map, shadow=with_shadow)
+            sim_img = self.__render(height_map, shadow=with_shadow, deformation=deformation)
 
             sim_img = sim_img.reshape(batch_shape + sim_img.shape[-3:])
             return sim_img
@@ -222,7 +310,81 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         """
         return torch.flip(img, dims=(-3,))
 
-    def __render(self, height_map: torch.Tensor, shadow: bool = False) -> torch.Tensor:
+    def __polynomial_intensity(self, grad_mag: torch.Tensor, grad_dir: torch.Tensor) -> torch.Tensor:
+        """
+        Intensity changes (Bx3xHxW) relative to a flat gel for the given surface gradients (BxHxW).
+        """
+        shape = (grad_mag.shape[-2], grad_mag.shape[-1])
+        height, width = shape
+
+        # discretize grids
+        x_binr = 0.5 * torch.pi / (self.sensor_params.num_bins - 1)  # x [0,pi/2]
+        y_binr = 2 * torch.pi / (self.sensor_params.num_bins - 1)  # y [-pi, pi]
+
+        # look up polynomial table and assign intensity, interpolating between neighboring bins
+        num_bins = self.sensor_params.num_bins
+        pos_mag = torch.clip(grad_mag / x_binr, 0, num_bins - 1)
+        pos_dir = (grad_dir + torch.pi) / y_binr
+        low_mag, low_dir = torch.floor(pos_mag), torch.floor(pos_dir)
+        frac_mag, frac_dir = pos_mag - low_mag, pos_dir - low_dir
+
+        features = self.__get_precomputed_features_cached(shape).unsqueeze(0)
+        sim_img_flat = 0.0
+        for off_mag, weight_mag in ((0, 1 - frac_mag), (1, frac_mag)):
+            idx_mag = torch.clip(low_mag.long() + off_mag, max=num_bins - 1)
+            for off_dir, weight_dir in ((0, 1 - frac_dir), (1, frac_dir)):
+                # the first and last direction bin are the same angle
+                idx_dir = (low_dir.long() + off_dir) % (num_bins - 1)
+                params = self.__poly_grad[:, idx_mag, idx_dir].transpose(0, 1)
+                intensity = (features * torch.flatten(params, start_dim=-3, end_dim=-2)).sum(-1)
+                sim_img_flat = sim_img_flat + torch.flatten(weight_mag * weight_dir, -2).unsqueeze(1) * intensity
+        sim_img_r = torch.unflatten(sim_img_flat, dim=-1, sizes=(height, width))
+        return sim_img_r
+
+    def __check_deformation(self, deformation: dict[str, torch.Tensor], num_images: int):
+        sheet = self.sim_params.deform_model == "sheet"
+        allowed = {"sheet_length_mm"} if sheet else {"contact_scale", "blur_scale"}
+        for name, values in deformation.items():
+            if name not in allowed:
+                raise ValueError(
+                    f"Unknown per image parameter '{name}' of deform_model '{self.sim_params.deform_model}',"
+                    f" use {sorted(allowed)}."
+                )
+            if values.shape != (num_images,):
+                raise ValueError(f"'{name}' needs one value per image ({num_images}), got {tuple(values.shape)}.")
+
+    def __get_rest_intensity(
+        self, shape: tuple[int, int], deformation: dict[str, torch.Tensor] | None = None
+    ) -> torch.Tensor | None:
+        """
+        Intensity changes (1x3xHxW) of the undeformed gel. They are already part of the background image, hence they are
+        subtracted from the simulated intensity changes. `None` for a flat gel, where they are zero.
+        """
+        if deformation is not None:
+            gel_map = self.__get_gel_map_cached(shape)
+            if gel_map.max() - gel_map.min() > 1e-4:
+                # the deformation of a curved gel depends on the parameters: not cacheable
+                num_images = len(next(iter(deformation.values())))
+                return self.__compute_rest_intensity(shape, num_images, deformation)
+        if shape not in self.__rest_intensity_cache:
+            intensity = None
+            gel_map = self.__get_gel_map_cached(shape)
+            if gel_map.max() - gel_map.min() > 1e-4:  # in mm
+                intensity = self.__compute_rest_intensity(shape, 1, None)
+            self.__rest_intensity_cache[shape] = intensity
+        return self.__rest_intensity_cache[shape]
+
+    def __compute_rest_intensity(
+        self, shape: tuple[int, int], num_images: int, deformation: dict[str, torch.Tensor] | None
+    ) -> torch.Tensor:
+        flat_height_map = torch.zeros((num_images,) + shape, device=self.device)
+        deformed_gel, _ = self.__compute_gel_pad_deformation(flat_height_map, deformation)
+        grad_mag, grad_dir = self.__generate_normals(-deformed_gel / self.sensor_params.pixmm)
+        return self.__polynomial_intensity(grad_mag, grad_dir)
+
+    def __render(
+        self, height_map: torch.Tensor, shadow: bool = False, deformation: dict[str, torch.Tensor] | None = None
+    ) -> torch.Tensor:
         """
         Simulates the tactile image from the height map.
         :param height_map: Height map to generate tactile image for in mm.
@@ -232,29 +394,21 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         shape = height_map.shape[1:]
         height, width = shape
 
-        deformed_gel, contact_mask = self.__compute_gel_pad_deformation(height_map)
+        deformed_gel, contact_mask = self.__compute_gel_pad_deformation(height_map, deformation)
 
         # generate gradients of the height map
         deformed_gel_px = deformed_gel / self.sensor_params.pixmm
         grad_mag, grad_dir = self.__generate_normals(-deformed_gel_px)
 
-        # generate raw simulated image without background
-        # discretize grids
-        x_binr = 0.5 * torch.pi / (self.sensor_params.num_bins - 1)  # x [0,pi/2]
-        y_binr = 2 * torch.pi / (self.sensor_params.num_bins - 1)  # y [-pi, pi]
-
-        idx_mag = torch.floor(grad_mag / x_binr).long()
-        idx_dir = torch.floor((grad_dir + torch.pi) / y_binr).long()
-
-        # look up polynomial table and assign intensity
-        params = self.__poly_grad[:, idx_mag, idx_dir].transpose(0, 1)
-        params_flat = torch.flatten(params, start_dim=-3, end_dim=-2)
-        sim_img_flat = (self.__get_precomputed_features_cached(shape).unsqueeze(0) * params_flat).sum(-1)
-        sim_img_r = torch.unflatten(sim_img_flat, dim=-1, sizes=(height, width))
+        # raw simulated image without background: intensity changes relative to the undeformed gel
+        sim_img_r = self.__polynomial_intensity(grad_mag, grad_dir)
+        rest_intensity = self.__get_rest_intensity(shape, deformation)
+        if rest_intensity is not None:
+            sim_img_r = sim_img_r - rest_intensity
 
         if not shadow:
             # Add background to simulated image
-            sim_img = sim_img_r + self.__get_background_img_cached(shape)
+            sim_img = self.__composite(sim_img_r)
             return torch.clip(sim_img, 0, 1)
 
         # find shadow attachment area
@@ -340,7 +494,7 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
             sim_img_r,
             self.sim_params.shadow_blur_sigma(shape),
         )
-        shadow_sim_img = shadow_sim + self.__get_background_img_cached(shape)
+        shadow_sim_img = self.__composite(shadow_sim)
         shadow_sim_img_blurred = self.__gaussian_blur(shadow_sim_img, self.sim_params.deform_final_sigma(shape))
 
         return torch.clip(shadow_sim_img_blurred, 0, 1)
@@ -411,6 +565,31 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         img_padded = torch.nn.functional.pad(img, (p[0], p[0], p[1], p[1]), mode="reflect")
         return fast_conv2d(img_padded, kernel)
 
+    @classmethod
+    def __gaussian_blur_per_image(cls, img: torch.Tensor, sigma_x: torch.Tensor, sigma_y: torch.Tensor) -> torch.Tensor:
+        """
+        Apply a Gaussian blur of its own width to every image.
+        :param img:     A NxHxW torch tensor containing the images.
+        :param sigma_x: (N,) standard deviations along the width.
+        :param sigma_y: (N,) standard deviations along the height.
+        :return: A NxHxW torch tensor containing the blurred images.
+        """
+        eps = 1e-5
+        kernels = []
+        for sigma in (sigma_x, sigma_y):
+            sigma = sigma.to(img.device, torch.float64)
+            # every image keeps the kernel size which __gaussian_blur would choose for it, padded to a common one
+            extent = torch.sqrt(-2 * torch.log(eps * math.sqrt(2 * math.pi) * sigma)) * sigma
+            radius = torch.round(extent).long() // 2
+            largest = int(radius.max())
+            x = torch.arange(-largest, largest + 1, device=img.device)
+            pdf = torch.exp(-0.5 * (x / sigma[:, None]).pow(2)) * (x.abs() <= radius[:, None])
+            kernels.append((pdf / pdf.sum(dim=1, keepdim=True)).float())
+        kernel = kernels[1][:, :, None] * kernels[0][:, None, :]
+        pad_x, pad_y = (kernel.shape[2] - 1) // 2, (kernel.shape[1] - 1) // 2
+        img_padded = torch.nn.functional.pad(img.unsqueeze(0), (pad_x, pad_x, pad_y, pad_y), mode="reflect")
+        return fast_conv2d(img_padded, kernel)[0]
+
     def __process_initial_frame(self, f0: torch.Tensor):
         """
         Conduct some preprocessing on the initial frame.
@@ -439,12 +618,19 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         # shift the height map to interact with the object
         return height_map - height_map.amin(-1, keepdim=True).amin(-2, keepdim=True) - pressing_depth_mm.view(-1, 1, 1)
 
-    def __compute_gel_pad_deformation(self, height_map: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def __compute_gel_pad_deformation(
+        self, height_map: torch.Tensor, deformation: dict[str, torch.Tensor] | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the deformation of the gel pad.
-        :param height_map: Height map of the object in mm.
+        :param height_map:  Height map of the object in mm.
+        :param deformation: Parameters which differ between the images, see ``render_direct``.
         :return: Height map of the deformed gel pad in mm.
         """
+        deformation = deformation or {}
+        if self.sim_params.deform_model == "sheet":
+            return self.__compute_sheet_deformation(height_map, deformation.get("sheet_length_mm"))
+
         pressing_depth_mm = -height_map.amin(-1).amin(-1)
 
         # get the contact area
@@ -455,14 +641,20 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         # contact mask which is a little smaller than the real contact mask
         mask = torch.logical_and(
             joined_height_map - self.__get_gel_map_cached(height_map.shape[1:])
-            < -pressing_depth_mm[..., None, None] * self.sim_params.contact_scale,
+            < -(pressing_depth_mm * deformation.get("contact_scale", self.sim_params.contact_scale))[..., None, None],
             contact_mask,
         )
 
         # approximate soft body deformation with pyramid gaussian_filter
         height_map_blurred = joined_height_map
+        blur_scale = deformation.get("blur_scale")
         for sigma in zip(*self.sim_params.deform_pyramid_sigma(height_map.shape[1:])):
-            height_map_blurred = self.__gaussian_blur(height_map_blurred.unsqueeze(0), sigma)[0]
+            if blur_scale is None:
+                height_map_blurred = self.__gaussian_blur(height_map_blurred.unsqueeze(0), sigma)[0]
+            else:
+                height_map_blurred = self.__gaussian_blur_per_image(
+                    height_map_blurred, sigma[0] * blur_scale, sigma[1] * blur_scale
+                )
             height_map_blurred[mask] = joined_height_map[mask]
         height_map_blurred = self.__gaussian_blur(
             height_map_blurred.unsqueeze(0),
@@ -470,6 +662,32 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         )[0]
 
         return height_map_blurred, mask
+
+    def __compute_sheet_deformation(
+        self, height_map: torch.Tensor, length_mm: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Deformation of the gel pad as a stretched sheet over the object.
+        :param height_map: Height map of the object in mm.
+        :param length_mm:  Decay length per image; default: ``sheet_length_mm`` for all.
+        :return: Height map of the deformed gel pad in mm and the mask of the pixels touching the object.
+        """
+        shape = height_map.shape[1:]
+        gel_map = self.__get_gel_map_cached(shape)
+        upper = height_map - gel_map
+        # size of a pixel of the height map
+        pixel_mm = self.sensor_params.pixmm * self.sensor_params.width / shape[1]
+        deformation = stretched_sheet(
+            upper,
+            (self.sim_params.sheet_length_mm if length_mm is None else length_mm) / pixel_mm,
+            self.sim_params.sheet_bending_mm / pixel_mm,
+            self.sim_params.sheet_iterations,
+        )
+        contact_mask = (upper < 0) & (deformation >= upper - 1e-3)
+        deformed_gel = self.__gaussian_blur(
+            (gel_map + deformation).unsqueeze(0), self.sim_params.deform_final_sigma(shape)
+        )[0]
+        return deformed_gel, contact_mask
 
     def __generate_normals(self, height_map: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """

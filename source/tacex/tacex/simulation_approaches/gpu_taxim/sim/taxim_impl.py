@@ -29,6 +29,15 @@ class SimulatorParameters:
     fan_angle: float
     fan_precision: float
     shadow_attachment_kernel_size_rel: float
+    deform_model: str = "gaussian"
+    """How the gel deforms: "gaussian" (Taxim's pyramid of Gaussian blurs around the contact, see ``contact_scale``)
+    or "sheet" (experimental: a stretched sheet over the object, see ``stretched_sheet.py``; torch backend only)."""
+    sheet_length_mm: float = 0.6
+    """"sheet": distance over which the deformation decays around a contact."""
+    sheet_bending_mm: float = 0.0
+    """"sheet": bending stiffness as a length, 0 for a pure membrane."""
+    sheet_iterations: int = 0
+    """"sheet": solver iterations, 0 for the solver's default (25, with bending 100)."""
 
     def __getattr__(self, item):
         rel_name = f"{item}_rel"
@@ -52,7 +61,11 @@ class SensorParameters:
     w: int
     h: int
     pixmm: float
+    """Size of a pixel of the calibration resolution on the simulated gel in mm: converts heights into the slopes that
+    are shaded. ``TaximSimulator`` sets it from the view of the sensor camera."""
     num_bins: int
+    gelmap_pixmm: float | None = None
+    """Unit of ``gelmap.npy`` in mm. Defaults to ``pixmm`` of the calibration's ``params.json``."""
 
     @property
     def width(self) -> int:
@@ -88,10 +101,16 @@ class TaximImpl(Generic[ArrayType, DeviceType], ABC):
         """
         with (calib_folder / "params.json").open() as f:
             default_params = json.load(f)
+        # parameters which calibration files do not have to contain
+        default_params["sensor"].setdefault("gelmap_pixmm", default_params["sensor"]["pixmm"])
+        for name in ("deform_model", "sheet_length_mm", "sheet_bending_mm", "sheet_iterations"):
+            default_params["simulator"].setdefault(name, getattr(SimulatorParameters, name))
 
         params = self.__update_dict_recursive(default_params, params) if params is not None else default_params
 
         self.__sim_params = SimulatorParameters(**lists_to_tuples(params["simulator"]))
+        if self.__sim_params.deform_model not in ("gaussian", "sheet"):
+            raise ValueError(f"Unknown deform_model '{self.__sim_params.deform_model}', use 'gaussian' or 'sheet'.")
         self.__sensor_params = SensorParameters(**lists_to_tuples(params["sensor"]))
         self.__device = device
         self.__backend_name = backend_name
@@ -156,11 +175,16 @@ class TaximImpl(Generic[ArrayType, DeviceType], ABC):
         with_shadow: bool = True,
         press_depth: float | None = None,
         orig_hm_fmt: bool = False,
+        deformation: dict[str, ArrayType] | None = None,
     ) -> ArrayType:
         """
         Version of render that does not convert the output to numpy.
+        :param deformation: Deformation parameters which differ between the images (torch backend only): name -> one
+                            value per height map. Names: "contact_scale" and "blur_scale" (factor on the widths of the
+                            blur pyramid) for deform_model "gaussian", "sheet_length_mm" for "sheet".
         """
-        return self._render_impl(height_map, with_shadow, press_depth, orig_hm_fmt)
+        kwargs = {} if deformation is None else {"deformation": deformation}
+        return self._render_impl(height_map, with_shadow, press_depth, orig_hm_fmt, **kwargs)
 
     @abstractmethod
     def convert_height_map(self, height_map: np.ndarray) -> Any:

@@ -36,10 +36,16 @@ class TaximJax(TaximImpl[jax.Array, jaxlib.xla_extension.Device | None]):
                                                 use_constant_time_impl is False.
         """
         super().__init__("jax", device, calib_folder=calib_folder, params=params)
+        if self.sim_params.deform_model != "gaussian":
+            raise NotImplementedError("The jax backend only supports deform_model 'gaussian'.")
         # Polynomial calibration file
         data = np.load(str(calib_folder / "polycalib.npz"))
         # The order of RGB in the data got mixed up: grad_b and grad_r are switched
-        self.__poly_grad = jnp.stack([data["grad_b"], data["grad_g"], data["grad_r"]], axis=-1) / 255
+        poly_grad = jnp.stack([data["grad_b"], data["grad_g"], data["grad_r"]], axis=-1) / 255
+        # Intensity change relative to the flat gel (magnitude, direction, feature, channel): a flat gel renders
+        # exactly the background image. At zero slope the direction is meaningless, hence the mean over directions as
+        # reference and an all zero first magnitude bin.
+        self.__poly_grad = (poly_grad - poly_grad[0].mean(axis=0)).at[0].set(0.0)
 
         gel_map = jnp.load(str(calib_folder / "gelmap.npy"))
         gel_map = (
@@ -48,7 +54,7 @@ class TaximJax(TaximImpl[jax.Array, jaxlib.xla_extension.Device | None]):
                 self.sim_params.deform_final_sigma(gel_map.shape),
                 has_channel_dim=False,
             )
-            * self.sensor_params.pixmm
+            * self.sensor_params.gelmap_pixmm
         )
 
         # Normalize gel map to have a maximum of 0
@@ -177,11 +183,20 @@ class TaximJax(TaximImpl[jax.Array, jaxlib.xla_extension.Device | None]):
         x_binr = 0.5 * jnp.pi / (self.sensor_params.num_bins - 1)  # x [0,pi/2]
         y_binr = 2 * jnp.pi / (self.sensor_params.num_bins - 1)  # y [-pi, pi]
 
-        idx_mag = jnp.floor(grad_mag / x_binr).astype(jnp.int32)
-        idx_dir = jnp.floor((grad_dir + jnp.pi) / y_binr).astype(jnp.int32)
+        # interpolate the polynomial table between neighboring bins
+        num_bins = self.sensor_params.num_bins
+        pos_mag = jnp.clip(grad_mag / x_binr, 0, num_bins - 1)
+        pos_dir = (grad_dir + jnp.pi) / y_binr
+        low_mag, low_dir = jnp.floor(pos_mag), jnp.floor(pos_dir)
+        frac_mag, frac_dir = pos_mag - low_mag, pos_dir - low_dir
 
-        # look up polynomial table and assign intensity
-        params = self.__poly_grad[idx_mag, idx_dir]
+        params = 0.0
+        for off_mag, weight_mag in ((0, 1 - frac_mag), (1, frac_mag)):
+            idx_mag = jnp.minimum(low_mag.astype(jnp.int32) + off_mag, num_bins - 1)
+            for off_dir, weight_dir in ((0, 1 - frac_dir), (1, frac_dir)):
+                # the first and last direction bin are the same angle
+                idx_dir = (low_dir.astype(jnp.int32) + off_dir) % (num_bins - 1)
+                params = params + (weight_mag * weight_dir)[..., None, None] * self.__poly_grad[idx_mag, idx_dir]
         params_flat = params.reshape((-1, *params.shape[-2:]))
         yy, xx = jnp.meshgrid(
             jnp.linspace(0, self.height, shape[0], endpoint=False),
