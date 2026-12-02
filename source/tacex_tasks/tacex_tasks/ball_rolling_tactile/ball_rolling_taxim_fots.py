@@ -8,8 +8,6 @@ from __future__ import annotations
 import math
 import torch
 
-import torchvision.transforms.functional as F
-
 # for Domain Randomization
 import isaaclab.envs.mdp as mdp
 import isaaclab.sim as sim_utils
@@ -46,6 +44,7 @@ from isaaclab.utils.noise import (
 from tacex import GelSightSensor
 from tacex.simulation_approaches.fots import FOTSMarkerSimulatorCfg
 from tacex.simulation_approaches.gpu_taxim import TaximSimulatorCfg
+from tacex.utils import overlay_markers
 
 # from tactile_sim import GsMiniSensorCfg, GsMiniSensor
 from tacex_assets import TACEX_ASSETS_DATA_DIR
@@ -537,14 +536,12 @@ class BallRollingTaximFotsEnv(DirectRLEnv):
             self.visualizers["Observations"].terms["ee_pos"] = torch.zeros((self.num_envs, 3))
             self.visualizers["Observations"].terms["ee_rot"] = torch.zeros((self.num_envs, 3))
             self.visualizers["Observations"].terms["goal"] = torch.zeros((self.num_envs, 2))
-            self.visualizers["Observations"].terms["sensor_output"] = torch.zeros(
-                (
-                    self.num_envs,
-                    self.cfg.observation_space["vision_obs"][0],
-                    self.cfg.observation_space["vision_obs"][1],
-                    self.cfg.observation_space["vision_obs"][2],
-                )
-            )
+            self.visualizers["Observations"].terms["sensor_output"] = torch.zeros((
+                self.num_envs,
+                self.cfg.observation_space["vision_obs"][0],
+                self.cfg.observation_space["vision_obs"][1],
+                self.cfg.observation_space["vision_obs"][2],
+            ))
 
             self.visualizers["Rewards"].terms["rewards"] = torch.zeros((self.num_envs, 11))
             self.visualizers["Rewards"].terms_names["rewards"] = [
@@ -917,23 +914,10 @@ class BallRollingTaximFotsEnv(DirectRLEnv):
         tactile_rgb = self.gsmini.data.output["tactile_rgb"]
         marker_data = self.gsmini.data.output["marker_motion"]
 
-        # TODO: vectorize properly
-        for i in range(marker_data.shape[0]):
-            # create marker image
-            frame = self.gsmini.marker_motion_simulator.draw_markers(marker_data[i, 1].cpu().numpy())
-            frame = torch.tensor(frame, device=self.device)
-            frame = frame.unsqueeze(0)
-            frame = F.resize(
-                frame,
-                (
-                    self.cfg.observation_space["vision_obs"][1],
-                    self.cfg.observation_space["vision_obs"][0],
-                ),
-            )
-            frame = frame.movedim(0, 2)
-            frame = tactile_rgb[i] * 255 * torch.dstack([frame.to(torch.float32) / 255] * 3)
-            tactile_rgb[i] = frame / 255
-        vision_obs = tactile_rgb
+        # draw the current marker positions onto the tactile image
+        vision_obs = overlay_markers(
+            tactile_rgb, marker_data[:, 1], self.cfg.gsmini.marker_motion_sim_cfg.tactile_img_res
+        )
         # print("indent depth ", self.gsmini._indentation_depth[0])
         obs = {"proprio_obs": proprio_obs, "vision_obs": vision_obs}
 
@@ -1171,7 +1155,8 @@ def _compute_rewards(
     # orient_reward *= orient_reward_cfg["weight"]
 
     ee_goal_tracking_reward = (
-        1 - torch.tanh((ee_goal_distance) / ee_goal_tracking_cfg["std"])
+        1
+        - torch.tanh((ee_goal_distance) / ee_goal_tracking_cfg["std"])
         # - torch.tanh(ee_goal_distance / ee_goal_tracking_cfg["std_fine"])
     )
     ee_goal_tracking_reward *= ee_goal_tracking_cfg["weight"]

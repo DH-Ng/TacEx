@@ -194,6 +194,10 @@ class Pix2PixSimulator(GelSightSimulator):
 
         return pix2pix_output
 
+    def no_contact_images(self) -> tuple[torch.Tensor, torch.Tensor]:
+        index = torch.zeros(self.sensor._num_envs, dtype=torch.long, device=self._rest_img.device)
+        return self._rest_img[None], index
+
     def reset(self, env_ids: Sequence[int] | None = None):
         """Stateless: writes the no-contact image into the env_ids rows of the output."""
         out = self._output_buffers.get("tactile_rgb")

@@ -14,6 +14,16 @@ Assets are from https://danfergo.github.io/gelsight-simulation/
 
 -> STL files were imported into Isaac and turned into USD files.
 
+-> The meshes were afterwards welded (STL files are unwelded triangle soups) and made solid: the base plates were thin
+shells which are open from below, which is problematic for tet mesh computation. The outer surface is unchanged. See
+`scripts/tools/make_tactile_test_shapes_solid.py`. Note that the solid shapes have a larger volume, i.e. a larger mass
+if it is computed from a density.
+
+-> Every USD stores a precomputed tet mesh (`tet_points`, `tet_indices`, `tet_surf_points`, `tet_surf_indices` on the
+mesh prim), computed with `TetMeshCfg(epsilon_r=0.002, edge_length_r=0.2)`. UIPC objects use it if `mesh_cfg=None`
+(default). Recompute it with `scripts/tools/precompute_tactile_test_shapes_tet.py` after changing a mesh, e.g. after
+running `make_tactile_test_shapes_solid.py`, which removes the stored data.
+
 
 The object base plates have a width and length of 16mm. The maximum height is 20mm.
 We want to end up at the top of the shape, when we move to the object position.
