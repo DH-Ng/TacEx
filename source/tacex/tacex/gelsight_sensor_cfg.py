@@ -1,3 +1,5 @@
+import json
+import numpy as np
 from typing import Literal
 
 from isaaclab.sensors import SensorBaseCfg
@@ -7,6 +9,25 @@ from .gelsight_sensor import GelSightSensor
 from .simulation_approaches.gelsight_simulator_cfg import GelSightSimulatorCfg
 
 """Configuration for a Gelsight tactile sensor."""
+
+
+@configclass
+class GelSightLatencyCfg:
+    """Latency of the sensor outputs, e.g. for domain randomization."""
+
+    lag_range: tuple[int, int] = (0, 2)
+    """Range (low, high), both inclusive, of the lag in frames. Each env draws its own lag when it is reset.
+
+    A frame is one update of the sensor's buffers. With ``update_period = 0`` this happens whenever the data is read
+    after ``update()``, and in every ``update()`` with ``debug_vis`` or ``force_recompute``. Set ``update_period`` to
+    the control step to give a frame a fixed duration.
+    """
+
+    data_types: list[str] | None = None
+    """Outputs (entries of :attr:`GelSightSensorCfg.data_types`) which are delayed. None delays all of them.
+
+    ``indentation_depth`` is never delayed.
+    """
 
 
 @configclass
@@ -46,6 +67,43 @@ class GelSightSensorCfg(SensorBaseCfg):
         the camera apertures are computed from it, and it is also passed to USD as the camera's focus distance.
         """
         return self.gelpad_underside_to_camera_distance_m + self.gelpad_dimensions.height
+
+    marker_positions: str | list[tuple[float, float]] | None = None
+    """Positions of the gelpad markers without contact, for marker based simulation approaches (optional).
+
+    Either the path of a JSON file written by ``scripts/tools/detect_marker_positions.py`` from an image of the real
+    sensor, or a list of (x, y) pixels in an image of size :attr:`marker_positions_img_res` which shows the view of the
+    sensor camera. If None, each simulation approach uses its own marker layout (TacSL then has none).
+
+    Used by FOTS and the FEM marker motion simulation (one output marker per position, in this order) and by TacSL's
+    ``marker_force`` output.
+    """
+
+    marker_positions_img_res: tuple[int, int] = (320, 240)
+    """Image size (width, height) of :attr:`marker_positions` given as a list (a JSON file stores its own)."""
+
+    def get_marker_positions(self, img_res: tuple[int, int] | None = None) -> tuple[np.ndarray, tuple[int, int]] | None:
+        """Marker positions (M, 2) as (x, y) pixels and the image size (width, height) they refer to.
+
+        Args:
+            img_res: Scale the positions to this image size. Default: the size they are given in.
+
+        Returns:
+            None if :attr:`marker_positions` is not set.
+        """
+        if self.marker_positions is None:
+            return None
+        positions, source_res = self.marker_positions, self.marker_positions_img_res
+        if isinstance(positions, str):
+            with open(positions) as file:
+                data = json.load(file)
+            positions, source_res = data["positions"], data["img_res"]
+        positions = np.array(positions, dtype=np.float32)
+        if positions.ndim != 2 or positions.shape[1] != 2 or len(positions) == 0:
+            raise ValueError("marker_positions must contain (x, y) pixel positions.")
+        img_res = tuple(source_res if img_res is None else img_res)
+        positions = positions * (np.array(img_res, dtype=np.float32) / np.array(source_res, dtype=np.float32))
+        return positions, img_res
 
     max_indentation_depth: float = 0.0
     """The maximum indentation depth in [m].
@@ -151,12 +209,20 @@ class GelSightSensorCfg(SensorBaseCfg):
         Shape (num_envs, 2, num_markers_markers, 2)
         - dim = 1: initial, current markers
         - dim = 2: marker pos (x,y) in the image (x = width, y = height)
+    - contact_depth: depth of the contacts in mm, 0 elsewhere (requires ``contact_sim_cfg``).
+        Shape (num_envs, height, width) of the camera resolution, with ``surface_model_path`` of the tactile image
+        resolution.
+    - contact_mask: 1 where in contact, 0 elsewhere (requires ``contact_sim_cfg``). Shape as ``contact_depth``.
     - camera_depth: depth image from the sensor camera
     - camera_rgb: rgb image from the sensor camera
     - force_field: per-point contact forces on the gelpad surface (requires ``force_field_sim_cfg``).
         Dict of tensors, keys and shapes defined by the force field simulator (e.g. TacSL:
         ``points_pos_w`` (num_envs, P, 3), ``penetration_depth`` (num_envs, P), ``normal_force`` (num_envs, P),
         ``shear_force`` (num_envs, P, 2)).
+    - marker_force: forces per gelpad marker (requires ``force_field_sim_cfg`` with marker positions). Shape
+        (num_envs, num_markers, 3): shear x (right) and y (down) in the camera image, normal in [0, 1].
+    - force_field_image: RGB image of the force field in [0, 1] (requires ``force_field_sim_cfg``, works with or
+        without ``force_field``). Shape (num_envs, height, width, 3), layout defined by the force field simulator.
     """
 
     optical_sim_cfg: GelSightSimulatorCfg | None = (
@@ -172,6 +238,12 @@ class GelSightSensorCfg(SensorBaseCfg):
 
     If it names the same simulation class as another slot, the existing simulator instance is reused.
     """
+
+    latency: GelSightLatencyCfg | None = None
+    """Delays the outputs by a random number of frames per env. None (default): no latency."""
+
+    contact_sim_cfg: GelSightSimulatorCfg | None = None
+    """Cfg class of the contact simulator (``ContactSimulatorCfg``), for the contact outputs."""
 
     gelpad_prim_path: str | None = None
     """Prim path (regex) of the UIPC object that simulates the gelpad, e.g. ``/World/envs/env_.*/Robot/gelsight_mini_gelpad``.
