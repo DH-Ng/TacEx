@@ -37,5 +37,4 @@ class TacExRobotCfg(ArticulationCfg):
         """Wrap an existing :class:`ArticulationCfg` (e.g., a Franka asset cfg); ``kwargs`` override fields."""
         values = {f.name: getattr(cfg, f.name) for f in dataclasses.fields(cfg) if f.name != "class_type"}
         values.update(kwargs)
-        print("val ", values)
         return cls(**values)

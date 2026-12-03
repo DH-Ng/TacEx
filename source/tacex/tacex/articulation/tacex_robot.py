@@ -125,8 +125,8 @@ class TacExRobot(Articulation):
             joint_ids = joint_ids.tolist()
         return not self._ik_joint_set.isdisjoint(joint_ids)
 
-    def compute_ik_joint_targets(self) -> torch.Tensor:
-        """Joint position targets of the IK joints for the current cartesian command, shape (N, len(ik_joints))."""
+    def _ee_jacobian_b(self) -> torch.Tensor:
+        """Jacobian of the controlled frame (incl. offset) in the robot root frame, shape (N, 6, len(ik_joints))."""
         jacobian = self.root_physx_view.get_jacobians()[:, self._jacobi_body_idx][:, :, self._jacobi_joint_ids]
         # rotate jacobian from world into base frame
         base_rot_matrix = math_utils.matrix_from_quat(math_utils.quat_inv(self.data.root_quat_w))
@@ -138,18 +138,24 @@ class TacExRobot(Articulation):
         body_pos_b, body_quat_b = self._body_pose_b()
         offset_b = math_utils.quat_apply(body_quat_b, self._ee_pos_offset)
         jacobian[:, 0:3, :] -= torch.bmm(math_utils.skew_symmetric_matrix(offset_b), jacobian[:, 3:, :])
+        return jacobian
 
-        ee_pos_b, ee_quat_b = math_utils.combine_frame_transforms(
-            body_pos_b, body_quat_b, self._ee_pos_offset, self._ee_rot_offset
-        )
+    def compute_ik_joint_targets(self) -> torch.Tensor:
+        """Joint position targets of the IK joints for the current cartesian command, shape (N, len(ik_joints))."""
+        jacobian = self._ee_jacobian_b()
+        ee_pos_b, ee_quat_b = self.ee_pose_b
         joint_pos = self.data.joint_pos[:, self._ik_joint_ids]
         return self._ik_controller.compute(ee_pos_b, ee_quat_b, jacobian, joint_pos)
 
-    def write_data_to_sim(self):
+    def _apply_ik_targets(self):
+        """Set the joint position targets of the envs which are in cartesian control (no-op for the others)."""
         if self._cartesian_mask.any():
             joint_pos_des = self.compute_ik_joint_targets()
             ids = torch.nonzero(self._cartesian_mask).squeeze(-1)
             super().set_joint_position_target(joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids)
+
+    def write_data_to_sim(self):
+        self._apply_ik_targets()
         super().write_data_to_sim()
 
     def reset(self, env_ids: Sequence[int] | None = None):
