@@ -356,6 +356,14 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
                 torch.tensor([1.0, 0.0, 0.0, 0.0], device=self.device).unsqueeze(0).repeat(self.num_envs, 1),
                 keypoint_offset.repeat(self.num_envs, 1),
             )[1]
+        if self.cfg_task.name == "peg_insert":
+            # Being below the rim is only progress inside of the hole. Otherwise, lowering the peg next to the socket
+            # would be rewarded more than resting it on the rim.
+            xy_dist = torch.norm(held_base_pos[:, :2] - target_held_base_pos[:, :2], dim=-1)
+            z_disp = held_base_pos[:, 2] - target_held_base_pos[:, 2]
+            below_rim = (self.cfg_task.fixed_asset_cfg.height - z_disp).clamp(min=0.0)
+            # same xy threshold as in _get_curr_successes
+            keypoints_held[..., 2] += (below_rim * (xy_dist > 0.0025))[:, None]
         keypoint_dist = torch.norm(keypoints_held - keypoints_fixed, p=2, dim=-1).mean(-1)
 
         a0, b0 = self.cfg_task.keypoint_coef_baseline
