@@ -14,6 +14,8 @@ from isaaclab.utils import configclass
 
 from isaaclab.controllers import DifferentialIKControllerCfg
 
+from tacex import TacExRobotCfg
+
 # from isaaclab_assets import FRANKA_PANDA_HIGH_PD_CFG
 from tacex_assets import FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG
 
@@ -32,7 +34,19 @@ class FactoryIKJointControlEnvCfg(FactoryEnvCfg):
     )
 
     # use robot with stiff PD control for better IK tracking
-    robot: ArticulationCfg = FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG.replace(
+    # Actions are delta poses, and within factory env's we convert these to absolute goal poses.
+    # -> Factory uses torque control to reach arm joint values, we instead use the IK of the TacExRobot
+    robot: TacExRobotCfg = TacExRobotCfg.from_articulation_cfg(
+        FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG,
+        ik_body_name="TCP",
+        ik_controller_cfg=DifferentialIKControllerCfg(
+            command_type="pose",
+            use_relative_mode=False,
+            ik_method="dls",
+            ik_params={
+                "lambda_val": 0.1,  # same value as factory control -> higher than the default value
+            },
+        ),
         prim_path="/World/envs/env_.*/Robot",
         init_state=ArticulationCfg.InitialStateCfg(
             joint_pos={
@@ -92,20 +106,6 @@ class FactoryIKJointControlEnvCfg(FactoryEnvCfg):
             solver_velocity_iteration_count=1,
         ),
     )
-
-    # Actions are delta poses, and within factory env's we convert these to absolute goal poses.
-    # -> Factory uses torque control to reach arm joint values, we instead use isaaclab ik controller
-    ik_controller_cfg = DifferentialIKControllerCfg(
-        command_type="pose",
-        use_relative_mode=False,
-        ik_method="dls",
-        ik_params={
-            "lambda_val": 0.1,  # same value as factory control -> higher than the default value
-        },
-    )
-
-    ee_pos_offset = (0.0, 0.0, 0.0)  # (0.0, 0.0, 0.13768)
-    ee_rot_offset = (1.0, 0.0, 0.0, 0.0)
 
 
 @configclass

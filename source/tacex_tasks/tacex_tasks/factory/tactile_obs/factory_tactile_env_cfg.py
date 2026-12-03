@@ -17,7 +17,7 @@ from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
 from ..factory_tasks_cfg import ASSET_DIR, FactoryTask, GearMesh, NutThread, PegInsert
 from ..factory_ik_joint_control_env_cfg import FactoryIKJointControlEnvCfg
 
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractorCfg
+from .feature_extractor import FEATURE_DIM, TactileFeatureExtractorCfg
 
 OBS_DIM_CFG = {
     "fingertip_pos": 3,
@@ -25,7 +25,7 @@ OBS_DIM_CFG = {
     "fingertip_quat": 4,
     "ee_linvel": 3,
     "ee_angvel": 3,
-    "tactile_rgb_features": 9,  # use tactile rgb feature extractor to regress 3 keypoints of held asset, which contain rel. position information
+    "tactile_keypoints": FEATURE_DIM,
 }
 
 STATE_DIM_CFG = {
@@ -44,8 +44,8 @@ STATE_DIM_CFG = {
     "ema_factor": 1,
     "pos_threshold": 3,
     "rot_threshold": 3,
-    "tactile_rgb_features": 9,
-    "gt_keypoints": 9,
+    "tactile_keypoints": FEATURE_DIM,
+    "gt_keypoints": 6,  # 2 keypoints (fingertip frame, m)
 }
 
 
@@ -56,19 +56,36 @@ class ObsRandCfg:
 
 @configclass
 class FactoryTactileEnvCfg(FactoryIKJointControlEnvCfg):
-    debug_vis = True
+    # keypoint markers, only needed for playing
+    debug_vis = False
+    marker_offset: tuple = (0.0, 0.0, 0.0)
+    """World frame shift of the keypoint markers away from the object."""
 
-    # num_*: will be overwritten to correspond to obs_order, state_order.
-    observation_space = 21 + 9  # state observation + vision CNN embedding (3 keypoints with 3 points = 9 values)
-    state_space = (
-        72 + 9 + 9
-    )  # asymetric states + vision CNN embedding + groundtruth of the CNN embedding (= the keypoints)
+    contact_threshold: float = 0.5
+    """Below this contact probability the keypoints of the observation are set to zero."""
+    contact_depth_threshold_mm: float = 0.1
+    """Indentation above which a sensor is in contact (label of the contact probability)."""
+
+    observation_source: str = "estimator"
+    """"estimator", or "ground_truth" to observe the true keypoints (baseline, same observation format)."""
+
+    keypoint_bias_mm: float = 0.0
+    """Max. error per axis added to both observed keypoints, constant during an episode. Stands in for the error of the
+    estimator on the real sensor."""
+    keypoint_noise_mm: float = 0.0
+    """Standard deviation of the noise added to each observed keypoint coordinate in every step."""
+
+    grasp_ranges: tuple[float, float, float] | None = None
+    """Half ranges of the random in-hand pose: offset along the finger (mm), lateral offset in the gel plane (mm) and
+    tilt in the gel plane (deg). None: only ``task.held_asset_pos_noise``, which should be zero otherwise."""
+
+    # observation_space and state_space are computed from obs_order and state_order
     obs_order: list = [
         "fingertip_pos_rel_fixed",
         "fingertip_quat",
         "ee_linvel",
         "ee_angvel",
-        "tactile_rgb_features",
+        "tactile_keypoints",
     ]
     obs_dim_cfg = OBS_DIM_CFG
 
@@ -83,7 +100,7 @@ class FactoryTactileEnvCfg(FactoryIKJointControlEnvCfg):
         "held_quat",
         "fixed_pos",
         "fixed_quat",
-        "tactile_rgb_features",
+        "tactile_keypoints",
         "gt_keypoints",
     ]
     state_dim_cfg = STATE_DIM_CFG
@@ -120,8 +137,7 @@ class FactoryTactileEnvCfg(FactoryIKJointControlEnvCfg):
         prim_path="/World/envs/env_.*/Robot/gelsight_mini_case_right",
     )
 
-    tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
-        write_image_to_file=False,
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         save_step_frequency=int(episode_length_s / (1 / 120)),  # save after each episode
     )
 
@@ -147,23 +163,16 @@ class FactoryTaskNutThreadTactileCfg(FactoryTactileEnvCfg):
 
     episode_length_s = 30.0
 
-    tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
-        write_image_to_file=False,
-        save_step_frequency=int(episode_length_s / (1 / 120)),  # save after each episode
-        load_checkpoint=True,
-        checkpoint_path="/home/dh/Projects/Public_TacEx/TacEx/logs/rl_games/Factory/nut_thread_tactile/feature_extractor/cnn_step_50400_loss_0.0008332598372362554.pth",
-    )
-
 
 # --- Play scripts ---
 @configclass
 class FactoryTaskPegInsertTactilePlayCfg(FactoryTactileEnvCfg):
+    debug_vis = True
     task_name = "peg_insert"
     task = PegInsert()
     episode_length_s = 10.0
 
-    tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         train=False,
         load_checkpoint=True,
-        write_image_to_file=False,
     )

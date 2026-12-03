@@ -84,6 +84,10 @@ class FactoryEnv(DirectRLEnv):
         # Control targets.
         self.ctrl_target_joint_pos = torch.zeros((self.num_envs, self._robot.num_joints), device=self.device)
         self.ema_factor = self.cfg.ctrl.ema_factor
+        self._new_action = True
+        """The target has to be computed (only used with ``ctrl.fixed_target_per_step``)."""
+        self.pos_action_bounds_low = torch.tensor(self.cfg.ctrl.pos_action_bounds_low, device=self.device)
+        self.pos_action_bounds_high = torch.tensor(self.cfg.ctrl.pos_action_bounds_high, device=self.device)
         self.dead_zone_thresholds = None
 
         # Fixed asset.
@@ -280,6 +284,7 @@ class FactoryEnv(DirectRLEnv):
             self._reset_buffers(env_ids)
 
         self.actions = self.ema_factor * action.clone().to(self.device) + (1 - self.ema_factor) * self.actions
+        self._new_action = True
 
     def close_gripper_in_place(self):
         """Keep gripper in current position as gripper closes."""
@@ -322,12 +327,29 @@ class FactoryEnv(DirectRLEnv):
         )
 
     def _apply_action(self):
-        """Apply actions for policy as delta targets from current position."""
+        """Apply actions for policy as delta targets.
+
+        They are relative to the current position, or with ``ctrl.fixed_target_per_step`` to the position at the start of
+        the policy step.
+        """
         # Note: We use finite-differenced velocities for control and observations.
         # Check if we need to re-compute velocities within the decimation loop.
         if self.last_update_timestamp < self._robot._data._sim_timestamp:
             self._compute_intermediate_values(dt=self.physics_dt)
 
+        if self._new_action or not self.cfg.ctrl.fixed_target_per_step:
+            self._ctrl_target = self._compute_ctrl_target()
+            self._new_action = False
+
+        pos, quat = self._ctrl_target
+        self.generate_ctrl_signals(
+            ctrl_target_fingertip_midpoint_pos=pos,
+            ctrl_target_fingertip_midpoint_quat=quat,
+            ctrl_target_gripper_dof_pos=0.0,
+        )
+
+    def _compute_ctrl_target(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Target pose of the fingertip: the current one, displaced by the action."""
         # Interpret actions as target pos displacements and set pos target
         pos_actions = self.actions[:, 0:3] * self.pos_threshold
 
@@ -338,13 +360,13 @@ class FactoryEnv(DirectRLEnv):
         rot_actions = rot_actions * self.rot_threshold
 
         ctrl_target_fingertip_midpoint_pos = self.fingertip_midpoint_pos + pos_actions
-        # To speed up learning, never allow the policy to move more than 5cm away from the base.
+        # To speed up learning, never allow the policy to move too far away from the base.
         fixed_pos_action_frame = self.fixed_pos_obs_frame + self.init_fixed_pos_obs_noise
         delta_pos = ctrl_target_fingertip_midpoint_pos - fixed_pos_action_frame
         pos_error_clipped = torch.clip(
             delta_pos,
-            -self.cfg.ctrl.pos_action_bounds[0],
-            self.cfg.ctrl.pos_action_bounds[1],
+            self.pos_action_bounds_low,
+            self.pos_action_bounds_high,
         )
         ctrl_target_fingertip_midpoint_pos = fixed_pos_action_frame + pos_error_clipped
 
@@ -370,11 +392,7 @@ class FactoryEnv(DirectRLEnv):
             yaw=target_euler_xyz[:, 2],
         )
 
-        self.generate_ctrl_signals(
-            ctrl_target_fingertip_midpoint_pos=ctrl_target_fingertip_midpoint_pos,
-            ctrl_target_fingertip_midpoint_quat=ctrl_target_fingertip_midpoint_quat,
-            ctrl_target_gripper_dof_pos=0.0,
-        )
+        return ctrl_target_fingertip_midpoint_pos, ctrl_target_fingertip_midpoint_quat
 
     def generate_ctrl_signals(
         self,
@@ -935,35 +953,35 @@ class FactoryEnv(DirectRLEnv):
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         # Spawn visualization for current held position and fixed position
-        self.held_marker = VisualizationMarkers(
-            VisualizationMarkersCfg(
-                prim_path="/World/Visuals/held_position",
-                markers={
-                    "sphere": sim_utils.SphereCfg(
-                        radius=0.0035,
-                        visual_material=sim_utils.PreviewSurfaceCfg(
-                            diffuse_color=(1.0, 0.0, 0.0),
-                            opacity=0.1,
-                        ),
-                    )
-                },
-            )
-        )
+        # self.held_marker = VisualizationMarkers(
+        #     VisualizationMarkersCfg(
+        #         prim_path="/World/Visuals/held_position",
+        #         markers={
+        #             "sphere": sim_utils.SphereCfg(
+        #                 radius=0.0035,
+        #                 visual_material=sim_utils.PreviewSurfaceCfg(
+        #                     diffuse_color=(1.0, 0.0, 0.0),
+        #                     opacity=0.1,
+        #                 ),
+        #             )
+        #         },
+        #     )
+        # )
 
-        self.fixed_pos_obs_frame_marker = VisualizationMarkers(
-            VisualizationMarkersCfg(
-                prim_path="/World/Visuals/fixed_position",
-                markers={
-                    "sphere": sim_utils.SphereCfg(
-                        radius=0.0035,
-                        visual_material=sim_utils.PreviewSurfaceCfg(
-                            diffuse_color=(0.0, 0.0, 1.0),
-                            opacity=0.1,
-                        ),
-                    )
-                },
-            )
-        )
+        # self.fixed_pos_obs_frame_marker = VisualizationMarkers(
+        #     VisualizationMarkersCfg(
+        #         prim_path="/World/Visuals/fixed_position",
+        #         markers={
+        #             "sphere": sim_utils.SphereCfg(
+        #                 radius=0.0035,
+        #                 visual_material=sim_utils.PreviewSurfaceCfg(
+        #                     diffuse_color=(0.0, 0.0, 1.0),
+        #                     opacity=0.1,
+        #                 ),
+        #             )
+        #         },
+        #     )
+        # )
 
         # And Visualization for TCP
         self.tcp_marker = VisualizationMarkers(
@@ -983,12 +1001,12 @@ class FactoryEnv(DirectRLEnv):
 
     def _debug_vis_callback(self, event):
         # Update the visualizations of held and fixed pos
-        if hasattr(self, "held_pos"):
-            held_pos_w = self.held_pos + self.scene.env_origins
-            self.held_marker.visualize(translations=held_pos_w)
-        if hasattr(self, "fixed_pos"):
-            fixed_pos_obs_frame_w = self.fixed_pos_obs_frame + self.scene.env_origins
-            self.fixed_pos_obs_frame_marker.visualize(translations=fixed_pos_obs_frame_w)
+        # if hasattr(self, "held_pos"):
+        #     held_pos_w = self.held_pos + self.scene.env_origins
+        #     self.held_marker.visualize(translations=held_pos_w)
+        # if hasattr(self, "fixed_pos"):
+        #     fixed_pos_obs_frame_w = self.fixed_pos_obs_frame + self.scene.env_origins
+        #     self.fixed_pos_obs_frame_marker.visualize(translations=fixed_pos_obs_frame_w)
         if hasattr(self, "fingertip_midpoint_pos"):
             finger_midpoint_pos_w = self.fingertip_midpoint_pos + self.scene.env_origins
             self.tcp_marker.visualize(translations=finger_midpoint_pos_w)

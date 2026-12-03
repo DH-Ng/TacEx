@@ -6,7 +6,7 @@ from tacex.simulation_approaches.contact import ContactSimulatorCfg
 
 from ..factory_tasks_cfg import GearMesh, NutThread, PegInsert
 from .factory_tactile_depth_env_cfg import _SENSOR_CFG, FactoryTactileDepthEnvCfg
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractorCfg
+from .feature_extractor import TactileFeatureExtractorCfg
 
 _RIGHT_SENSOR_PRIM_PATH = "/World/envs/env_.*/Robot/gelsight_mini_case_right"
 
@@ -16,10 +16,8 @@ class FactoryTactileDepthSingleEnvCfg(FactoryTactileDepthEnvCfg):
     gsmini_left = None
     gsmini_right = _SENSOR_CFG.replace(prim_path=_RIGHT_SENSOR_PRIM_PATH)
 
-    tactile_depth_feature_extractor = TactileRGBFeatureExtractorCfg(
-        write_image_to_file=False,
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         save_step_frequency=1200,
-        single_image=True,
     )
 
 
@@ -48,10 +46,9 @@ class FactoryTaskNutThreadTactileDepthSingleCfg(FactoryTactileDepthSingleEnvCfg)
 class FactoryTaskPegInsertTactileDepthSinglePlayCfg(FactoryTaskPegInsertTactileDepthSingleCfg):
     """Without randomization; keeps the latency. Loads the newest extractor checkpoint of its log dir."""
 
+    debug_vis = True
     gsmini_right = _SENSOR_CFG.replace(prim_path=_RIGHT_SENSOR_PRIM_PATH, contact_sim_cfg=ContactSimulatorCfg())
-    tactile_depth_feature_extractor = TactileRGBFeatureExtractorCfg(
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         train=False,
         load_checkpoint=True,
-        write_image_to_file=False,
-        single_image=True,
     )

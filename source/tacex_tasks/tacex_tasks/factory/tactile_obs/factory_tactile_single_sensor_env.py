@@ -31,28 +31,14 @@ from .. import factory_utils
 from .factory_tactile_env import FactoryTactileEnv
 
 from .factory_tactile_single_sensor_env_cfg import FactoryTactileSingleEnvCfg
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractor
 
 
 class FactoryTactileSingleEnv(FactoryTactileEnv):
+    """As :class:`FactoryTactileEnv`, for a setup with only the right GelSight Mini."""
+
     cfg: FactoryTactileSingleEnvCfg
 
-    def __init__(self, cfg: FactoryTactileSingleEnvCfg, render_mode: str | None = None, **kwargs):
-        """Factory tasks with GelSight Mini output for the policy observations.
-
-        Uses the IK control defined in FactoryIKJointControlEnv.
-        We follow the shadow_hand_vision_env feature-extractor implementation to train
-        a feature extractor that uses the tactile rgb images from left and right GelSight Mini.
-
-        The feature extractor regresses keypoint positions of the held asset.
-        Specifically, 3 keypoints: at the top of the asset, in the middle and the bottom.
-
-        Args:
-            cfg (FactoryTactileEnvCfg): _description_
-            render_mode (str | None, optional): _description_. Defaults to None.
-        """
-
-        super().__init__(cfg, render_mode, **kwargs)
+    _sensor_names = ("gsmini_right",)
 
     def _setup_scene(self):
         """Initialize simulation scene."""
@@ -133,32 +119,3 @@ class FactoryTactileSingleEnv(FactoryTactileEnv):
         # Only use the right GelSight Mini
         self.gsmini_right = self.cfg.gsmini_right.class_type(self.cfg.gsmini_right)
         self.scene.sensors["gsmini_right"] = self.gsmini_right
-
-    def _compute_image_observations(self):
-        # generate ground truth keypoints for held-asset
-        self.compute_keypoints(
-            held_asset_pose=torch.cat((self.held_pos, self.held_quat), dim=1),
-            asset_size=(
-                self.cfg_task.held_asset_cfg.diameter,
-                self.cfg_task.held_asset_cfg.diameter,
-                self.cfg_task.held_asset_cfg.height,
-            ),
-            max_rel_pos=self.cfg.gsmini_right.gelpad_dimensions.as_tuple,
-            out=self.gt_keypoints,
-        )
-
-        # train CNN to regress on keypoint positions
-        pose_loss, embeddings = self.feature_extractor.step(
-            None,
-            self.gsmini_right.data.output["tactile_rgb"],
-            self.gt_keypoints.view(-1, 9),
-        )
-
-        self.feature_extractor_embeddings = embeddings.clone().detach()
-
-        # log pose loss from CNN training
-        if "log" not in self.extras:
-            self.extras["log"] = dict()
-        self.extras["log"]["feature_ext_pose_loss"] = pose_loss
-
-        return self.feature_extractor_embeddings

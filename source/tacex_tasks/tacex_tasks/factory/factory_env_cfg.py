@@ -52,7 +52,13 @@ class ObsRandCfg:
 class CtrlCfg:
     ema_factor = 0.2
 
-    pos_action_bounds = [0.05, 0.05, 0.05]
+    # False: the target is (current pose + action), computed in every physics step, i.e. it moves ahead of the robot
+    # True: the target is computed once per policy step and held, i.e. it doesn't depend on the number of control steps
+    fixed_target_per_step = False
+
+    # limits (x, y, z) of the position targets, relative to the tip of the fixed asset (fixed_pos_obs_frame)
+    pos_action_bounds_low = [-0.05, -0.05, -0.05]
+    pos_action_bounds_high = [0.05, 0.05, 0.09]
     rot_action_bounds = [1.0, 1.0, 1.0]
 
     max_linear_velocity = 0.5  # m/s

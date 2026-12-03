@@ -87,7 +87,7 @@ class FactoryTactileMarkerEnv(FactoryIKJointControlEnv):
             orientation=(0.70711, 0.0, 0.0, 0.70711),
         )
 
-        self._robot = Articulation(self.cfg.robot)
+        self._robot = self.cfg.robot.class_type(self.cfg.robot)
 
         # Modify gelpad physics
         gelpad_left_rigid_body_path = "/World/envs/env_0/Robot/gsmini_gelpad_left"

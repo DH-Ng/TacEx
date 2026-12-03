@@ -18,7 +18,7 @@ from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
 from ..factory_tasks_cfg import ASSET_DIR, FactoryTask, GearMesh, NutThread, PegInsert
 from .factory_tactile_env_cfg import FactoryTactileEnvCfg
 
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractorCfg
+from .feature_extractor import FEATURE_DIM, TactileFeatureExtractorCfg
 
 OBS_DIM_CFG = {
     "fingertip_pos": 3,
@@ -26,7 +26,7 @@ OBS_DIM_CFG = {
     "fingertip_quat": 4,
     "ee_linvel": 3,
     "ee_angvel": 3,
-    "tactile_rgb_features": 9,  # use tactile rgb feature extractor to regress 3 keypoints of held asset, which contain rel. position information
+    "tactile_keypoints": FEATURE_DIM,
 }
 
 STATE_DIM_CFG = {
@@ -45,8 +45,8 @@ STATE_DIM_CFG = {
     "ema_factor": 1,
     "pos_threshold": 3,
     "rot_threshold": 3,
-    "tactile_rgb_features": 9,
-    "gt_keypoints": 9,
+    "tactile_keypoints": FEATURE_DIM,
+    "gt_keypoints": 6,  # 2 keypoints (fingertip frame, m)
 }
 
 
@@ -78,18 +78,16 @@ class FactoryTactileSingleEnvCfg(FactoryTactileEnvCfg):
         with_shadow=True,
         device="cuda",
         randomization=TaximRandomizationCfg(
-            background_dir="/home/duc/Projects/TacEx/source/tacex_assets/tacex_assets/data/Sensors/GelSight_Mini/backgrounds_random",
+            background_dir="outputs/backgrounds_random",
             contact_scale=(0.2, 0.5),
             blur_scale=(0.7, 1.5),
         ),
         tactile_img_res=(32, 24),
     )
 
-    tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
-        write_image_to_file=False,
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         save_step_frequency=int(20.0 / (1 / 120)),  # safe after episode ended (with episode_length_s = 20.0)
         load_checkpoint=True,
-        single_image=True,
     )
 
 
@@ -118,14 +116,83 @@ class FactoryTaskNutThreadTactileSingleCfg(FactoryTactileSingleEnvCfg):
 # --- Play scripts ---
 @configclass
 class FactoryTaskPegInsertTactileSinglePlayCfg(FactoryTactileSingleEnvCfg):
+    debug_vis = True
     task_name = "peg_insert"
     task = PegInsert()
     episode_length_s = 10.0
 
-    tactile_rgb_feature_extractor = TactileRGBFeatureExtractorCfg(
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         train=False,
         load_checkpoint=True,
-        write_image_to_file=False,
-        checkpoint_path="logs/rl_games/Factory/peg_insert_tactile_single_sensor/feature_extractor/cnn_step_25200_loss_0.00029871691367588937.pth",
-        single_image=True,
     )
+
+
+# --- Frozen, pretrained estimator
+# Train the estimator with `scripts/tactile_pose` of TacEx-Sim2Real.
+_NO_HELD_NOISE = [0.0, 0.0, 0.0]
+
+
+@configclass
+class FactoryTactilePoseEnvCfg(FactoryTactileSingleEnvCfg):
+    """The estimator is pretrained and frozen, the policy observes its keypoints with additional errors.
+
+    Set the checkpoint with ``env.tactile_feature_extractor.checkpoint_path``, its resolution is used for the sensor.
+    """
+
+    tactile_feature_extractor = TactileFeatureExtractorCfg(train=False, load_checkpoint=True)
+
+    keypoint_bias_mm = 1.0
+    keypoint_noise_mm = 0.3
+
+    # no tilt: the Factory actions keep the gripper upright, i.e. the policy cannot compensate a tilted grasp
+    grasp_ranges = (3.0, 3.0, 0.0)
+
+    def __post_init__(self):
+        # like the images the estimators are trained on
+        self.gsmini_right.sensor_camera_cfg.resolution = (64, 48)
+        self.gsmini_right.optical_sim_cfg.tactile_img_res = (64, 48)
+        self.gsmini_right.optical_sim_cfg.randomization = TaximRandomizationCfg(
+            contact_scale=(0.25, 0.6), blur_scale=(0.7, 1.5)
+        )
+
+
+@configclass
+class FactoryTaskPegInsertTactilePoseCfg(FactoryTactilePoseEnvCfg):
+    task_name = "peg_insert"
+    task = PegInsert(held_asset_pos_noise=_NO_HELD_NOISE)
+    episode_length_s = 10.0
+
+
+@configclass
+class FactoryTaskGearMeshTactilePoseCfg(FactoryTactilePoseEnvCfg):
+    task_name = "gear_mesh"
+    task = GearMesh(held_asset_pos_noise=_NO_HELD_NOISE)
+    episode_length_s = 20.0
+
+
+@configclass
+class FactoryTaskNutThreadTactilePoseCfg(FactoryTactilePoseEnvCfg):
+    task_name = "nut_thread"
+    task = NutThread(held_asset_pos_noise=_NO_HELD_NOISE)
+    episode_length_s = 30.0
+
+
+_PLAY_SCENE = InteractiveSceneCfg(num_envs=4, env_spacing=2.0, clone_in_fabric=False, replicate_physics=True)
+
+
+@configclass
+class FactoryTaskPegInsertTactilePosePlayCfg(FactoryTaskPegInsertTactilePoseCfg):
+    scene: InteractiveSceneCfg = _PLAY_SCENE
+    debug_vis = True
+
+
+@configclass
+class FactoryTaskGearMeshTactilePosePlayCfg(FactoryTaskGearMeshTactilePoseCfg):
+    scene: InteractiveSceneCfg = _PLAY_SCENE
+    debug_vis = True
+
+
+@configclass
+class FactoryTaskNutThreadTactilePosePlayCfg(FactoryTaskNutThreadTactilePoseCfg):
+    scene: InteractiveSceneCfg = _PLAY_SCENE
+    debug_vis = True

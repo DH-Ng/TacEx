@@ -3,74 +3,122 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-import numpy as np
+import math
+import os
 import torch
 
-import carb
 import isaacsim.core.utils.torch as torch_utils
 
 import isaaclab.sim as sim_utils
-import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
-from isaaclab.controllers import DifferentialIKController
-from isaaclab.envs import DirectRLEnv
-from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
-from isaaclab.markers.config import FRAME_MARKER_CFG
-from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
 from isaaclab.sim.schemas import modify_rigid_body_properties
 from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
 from isaaclab.sim.spawners.materials import spawn_rigid_body_material
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
-from isaaclab.utils.math import axis_angle_from_quat, quat_apply
 
 from tacex import GelSightSensor
 
 from .. import factory_utils
 from ..factory_ik_joint_control_env import FactoryIKJointControlEnv
+from . import keypoint_labels as labels
 from .factory_tactile_env_cfg import FactoryTactileEnvCfg
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractor
+from .feature_extractor import TactileFeatureExtractor, checkpoint_resolution, find_checkpoint
+from .keypoint_labels import NUM_KEYPOINTS
+from .keypoint_visualizer import KeypointVisualizer
 
-# from ..factory_env import FactoryEnv
+OBJECT_OF_TASK = {"peg_insert": "peg", "gear_mesh": "gear", "nut_thread": "nut"}
+
+
+def _quantize(img: torch.Tensor) -> torch.Tensor:
+    """Float images in [0, 1] with the values of 8 bit images, like the ones of cameras and of recorded datasets."""
+    return (img.clamp(0.0, 1.0) * 255.0).round() / 255.0
 
 
 class FactoryTactileEnv(FactoryIKJointControlEnv):
+    """Factory tasks whose policy observes the held object's keypoints, estimated from the GelSight Minis.
+
+    Two keypoints on the object's axis (top and bottom end) are estimated in the fingertip frame from the difference
+    of the tactile images to the ones without contact. The estimator is either frozen or trained during RL, see
+    :class:`TactileFeatureExtractorCfg`. The critic additionally observes the true keypoints.
+
+    Uses the IK control defined in FactoryIKJointControlEnv.
+    """
+
     cfg: FactoryTactileEnvCfg
 
+    _sensor_names: tuple[str, ...] = ("gsmini_left", "gsmini_right")
+    """Sensors the policy observes."""
+
+    _extractor_dir_name = "feature_extractor"
+
     def __init__(self, cfg: FactoryTactileEnvCfg, render_mode: str | None = None, **kwargs):
-        """Factory tasks with GelSight Mini output for the policy observations.
-
-        Uses the IK control defined in FactoryIKJointControlEnv.
-        We follow the shadow_hand_vision_env feature-extractor implementation to train
-        a feature extractor that uses the tactile rgb images from left and right GelSight Mini.
-
-        The feature extractor regresses keypoint positions of the held asset.
-        Specifically, 3 keypoints: at the top of the asset, in the middle and the bottom.
-
-        Args:
-            cfg (FactoryTactileEnvCfg): _description_
-            render_mode (str | None, optional): _description_. Defaults to None.
-        """
-
-        self.num_keypoints = 3
+        if cfg.observation_source not in ("estimator", "ground_truth"):
+            raise ValueError(
+                f"observation_source must be 'estimator' or 'ground_truth', got '{cfg.observation_source}'."
+            )
+        self.object_name = OBJECT_OF_TASK[cfg.task_name]
+        self._keypoint_visualizer = None
+        self._match_sensors_to_checkpoint(cfg)
 
         super().__init__(cfg, render_mode, **kwargs)
 
-        # Feature extractor to extract 3D position of keypoints of the held asset from tactile RGB images
         self.feature_extractor = self._create_feature_extractor()
+        self.gt_keypoints_mm = torch.zeros((self.num_envs, NUM_KEYPOINTS, 3), device=self.device)
+        self._keypoint_bias_mm = torch.zeros((self.num_envs, 1, 3), device=self.device)
+        # last estimate and contacts, for the debug visualization
+        self._pred_keypoints_mm = None
+        self._pred_visible = None
+        self._gt_contact = None
 
-        # keypoints buffer
-        self.gt_keypoints = torch.ones(self.num_envs, self.num_keypoints, 3, dtype=torch.float32, device=self.device)
+    @property
+    def _tactile_sensors(self) -> list:
+        return [getattr(self, name) for name in self._sensor_names]
 
-        self.set_debug_vis(self.cfg.debug_vis)
+    @property
+    def _modality(self) -> str:
+        return "rgb"
+
+    @property
+    def _channels_per_sensor(self) -> int:
+        return 3
+
+    def _extractor_log_dir(self, cfg) -> str:
+        if cfg.log_dir is not None:
+            return os.path.join(cfg.log_dir, self._extractor_dir_name)
+        return os.path.join(os.path.dirname(os.path.realpath(__file__)), "logs", self._extractor_dir_name)
+
+    def _match_sensors_to_checkpoint(self, cfg):
+        """The sensors have to produce images like the ones the estimator was trained on."""
+        if cfg.observation_source == "ground_truth" or not cfg.tactile_feature_extractor.load_checkpoint:
+            return
+        path = find_checkpoint(cfg.tactile_feature_extractor, self._extractor_log_dir(cfg))
+        if path is None:
+            return
+        res = checkpoint_resolution(path)
+        for name in self._sensor_names:
+            sensor_cfg = getattr(cfg, name)
+            # real sensors have no simulated camera, their images are resized by the extractor
+            if getattr(sensor_cfg, "sensor_camera_cfg", None) is not None:
+                sensor_cfg.sensor_camera_cfg.resolution = res
+                if sensor_cfg.optical_sim_cfg is not None:
+                    sensor_cfg.optical_sim_cfg.tactile_img_res = res
+
+    def _input_resolution(self) -> tuple[int, int]:
+        """Resolution (width, height) of the images of a new extractor."""
+        return tuple(getattr(self.cfg, self._sensor_names[0]).optical_sim_cfg.tactile_img_res)
 
     def _create_feature_extractor(self):
-        return TactileRGBFeatureExtractor(
-            self.cfg.tactile_rgb_feature_extractor, self.device, self._feature_extractor_log_dir()
+        if self.cfg.observation_source == "ground_truth":
+            return None
+        return TactileFeatureExtractor(
+            self.cfg.tactile_feature_extractor,
+            self.device,
+            self._extractor_log_dir(self.cfg),
+            self.object_name,
+            input_type=f"{self._modality}:{'+'.join(self._sensor_names)}",
+            in_channels=self._channels_per_sensor * len(self._sensor_names),
+            res=self._input_resolution(),
         )
-
-    def _feature_extractor_log_dir(self) -> str | None:
-        # None -> extractor uses its default dir (otherwise the path becomes "None/feature_extractor" in the cwd)
-        return f"{self.cfg.log_dir}/feature_extractor" if self.cfg.log_dir is not None else None
 
     def _setup_scene(self):
         """Initialize simulation scene."""
@@ -89,7 +137,7 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
             orientation=(0.70711, 0.0, 0.0, 0.70711),
         )
 
-        self._robot = Articulation(self.cfg.robot)
+        self._robot = self.cfg.robot.class_type(self.cfg.robot)
 
         # Modify gelpad physics
         gelpad_left_rigid_body_path = "/World/envs/env_0/Robot/gsmini_gelpad_left"
@@ -158,44 +206,112 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
         self.gsmini_right = GelSightSensor(self.cfg.gsmini_right)
         self.scene.sensors["gsmini_right"] = self.gsmini_right
 
-    def _compute_image_observations(self):
-        # generate ground truth keypoints for held-asset
-        self.compute_keypoints(
-            held_asset_pose=torch.cat((self.held_pos, self.held_quat), dim=1),
-            asset_size=(
-                self.cfg_task.held_asset_cfg.diameter,
-                self.cfg_task.held_asset_cfg.diameter,
-                self.cfg_task.held_asset_cfg.height,
-            ),
-            max_rel_pos=self.cfg.gsmini_left.gelpad_dimensions.as_tuple,
-            out=self.gt_keypoints,
-        )
+    def _reset_idx(self, env_ids):
+        super()._reset_idx(env_ids)
+        if self.cfg.keypoint_bias_mm > 0.0:
+            noise = 2.0 * torch.rand((len(env_ids), 1, 3), device=self.device) - 1.0
+            self._keypoint_bias_mm[env_ids] = noise * self.cfg.keypoint_bias_mm
 
-        # train CNN to regress on keypoint positions
-        pose_loss, embeddings = self.feature_extractor.step(
-            self.gsmini_left.data.output["tactile_rgb"],
-            self.gsmini_right.data.output["tactile_rgb"],
-            self.gt_keypoints.view(-1, 9),
-        )
+    def get_handheld_asset_relative_pose(self):
+        """Adds a random in-hand offset and tilt to the default grasp, see ``cfg.grasp_ranges``."""
+        pos, quat = super().get_handheld_asset_relative_pose()
+        if self.cfg.grasp_ranges is None:
+            return pos, quat
 
-        self.feature_extractor_embeddings = embeddings.clone().detach()
+        asset_quat, asset_pos = torch_utils.tf_inverse(quat, pos)  # asset in the (flipped) fingertip frame
+        axial, lateral, tilt = self.cfg.grasp_ranges
+        noise = 2.0 * torch.rand((self.num_envs, 3), device=self.device) - 1.0
+        offset = torch.zeros((self.num_envs, 3), device=self.device)
+        offset[:, 0] = noise[:, 0] * lateral / 1000.0  # in the gel plane
+        offset[:, 2] = noise[:, 1] * axial / 1000.0  # along the finger
+        # tilt in the gel plane, i.e. around the closing direction of the gripper (y)
+        y_axis = torch.tensor([0.0, 1.0, 0.0], device=self.device).repeat(self.num_envs, 1)
+        tilt_quat = torch_utils.quat_from_angle_axis(noise[:, 2] * math.radians(tilt), y_axis)
 
-        # log pose loss from CNN training
-        if "log" not in self.extras:
-            self.extras["log"] = dict()
-        self.extras["log"]["feature_ext_pose_loss"] = pose_loss
+        asset_quat, asset_pos = torch_utils.tf_combine(tilt_quat, offset, asset_quat, asset_pos)
+        quat, pos = torch_utils.tf_inverse(asset_quat, asset_pos)
+        return pos, quat
 
-        return self.feature_extractor_embeddings
+    def _tactile_inputs(self) -> torch.Tensor:
+        """Difference images (N, H, W, 3 * num_sensors) to the undeformed gels."""
+        images = []
+        for sensor in self._tactile_sensors:
+            output = sensor.data.output
+            rgb = output["tactile_rgb"]
+            if output.get("reference_rgb") is not None:  # real sensor
+                reference = output["reference_rgb"]
+            else:
+                pool, index = sensor.optical_simulator.no_contact_images()
+                reference = pool[index.to(pool.device)]
+            images.append(_quantize(rgb.to(self.device)) - _quantize(reference.to(self.device)))
+        return torch.cat(images, dim=-1)
+
+    def _keypoint_labels(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Current keypoints (N, 2, 3) in the fingertip frame (mm) and contact flags (N,). Call after reading the
+        sensors."""
+        keypoints = labels.object_keypoints_world(self.object_name, self.held_pos, self.held_quat)
+        kp_mm = labels.to_fingertip_frame(keypoints, self.fingertip_midpoint_pos, self.fingertip_midpoint_quat)
+        depth = torch.stack([sensor.indentation_depth.to(self.device) for sensor in self._tactile_sensors])
+        return kp_mm, depth.amax(0) > self.cfg.contact_depth_threshold_mm
+
+    def _extractor_labels(self, kp_mm: torch.Tensor, contact: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Labels belonging to the images of :meth:`_tactile_inputs`."""
+        return kp_mm, contact
+
+    def _make_features(self, kp_mm: torch.Tensor, contact_prob: torch.Tensor) -> torch.Tensor:
+        """Observed features: keypoints (m, zero without contact) and contact probability."""
+        visible = contact_prob > self.cfg.contact_threshold
+        self._pred_keypoints_mm, self._pred_visible = kp_mm, visible
+        return torch.cat(((kp_mm * visible[:, None, None]).flatten(1) / 1000.0, contact_prob[:, None]), dim=-1)
+
+    def _add_keypoint_noise(self, features: torch.Tensor) -> torch.Tensor:
+        """Adds the keypoint errors of the cfg to the features. Only called in simulation: :meth:`_make_features` is
+        also used with real sensors, whose estimates must not be disturbed further."""
+        if self.cfg.keypoint_bias_mm <= 0.0 and self.cfg.keypoint_noise_mm <= 0.0:
+            return features
+        keypoints = features[:, :-1].view(-1, NUM_KEYPOINTS, 3)
+        noise_mm = self._keypoint_bias_mm
+        if self.cfg.keypoint_noise_mm > 0.0:
+            noise_mm = noise_mm + torch.randn_like(keypoints) * self.cfg.keypoint_noise_mm
+        # the keypoints stay zero without contact
+        noise_mm = noise_mm * self._pred_visible[:, None, None]
+        return torch.cat(((keypoints + noise_mm / 1000.0).flatten(1), features[:, -1:]), dim=-1)
+
+    def _compute_image_observations(self) -> torch.Tensor:
+        images = self._tactile_inputs()
+        self.gt_keypoints_mm, self._gt_contact = self._keypoint_labels()
+        label_mm, label_contact = self._extractor_labels(self.gt_keypoints_mm, self._gt_contact)
+
+        if self.cfg.observation_source == "ground_truth":
+            return self._add_keypoint_noise(self._make_features(label_mm, label_contact.float()))
+
+        # estimate before training, so that the logged errors are the ones of images not trained on yet
+        pred_mm, contact_prob = self.feature_extractor.predict(images)
+        log = self.extras.setdefault("log", dict())
+        if self.cfg.tactile_feature_extractor.train:
+            loss = self.feature_extractor.train_step(images, label_mm, label_contact)
+            if loss is not None:
+                log["tactile_pose/loss"] = loss
+        self._log_estimator_errors(pred_mm, contact_prob, label_mm, label_contact)
+        return self._add_keypoint_noise(self._make_features(pred_mm, contact_prob))
+
+    def _log_estimator_errors(self, pred_mm, contact_prob, gt_mm, contact):
+        log = self.extras.setdefault("log", dict())
+        log["tactile_pose/contact_accuracy"] = ((contact_prob > 0.5) == contact).float().mean()
+        log["tactile_pose/contact_ratio"] = contact.float().mean()
+        if contact.any():
+            errors = labels.keypoint_errors(pred_mm[contact], gt_mm[contact])
+            log["tactile_pose/keypoint_error_mm"] = errors["dist_mm"].mean()
+            log["tactile_pose/axis_error_deg"] = errors["angle_deg"].mean()
 
     def _get_observations(self):
         """Get actor/critic inputs using asymmetric critic."""
-        feature_extractor_embeddings = self._compute_image_observations()
+        features = self._compute_image_observations()
         obs_dict, state_dict = self._get_factory_obs_state_dict()
 
-        obs_dict["tactile_rgb_features"] = feature_extractor_embeddings
-
-        state_dict["tactile_rgb_features"] = feature_extractor_embeddings
-        state_dict["gt_keypoints"] = self.gt_keypoints.view(-1, 9)
+        obs_dict["tactile_keypoints"] = features
+        state_dict["tactile_keypoints"] = features
+        state_dict["gt_keypoints"] = self.gt_keypoints_mm.flatten(1) / 1000.0
 
         obs_tensors = factory_utils.collapse_obs_dict(obs_dict, self.cfg.obs_order + ["prev_actions"])
         state_tensors = factory_utils.collapse_obs_dict(state_dict, self.cfg.state_order + ["prev_actions"])
@@ -280,159 +396,21 @@ class FactoryTactileEnv(FactoryIKJointControlEnv):
         }
         return rew_dict, rew_scales
 
-    def compute_keypoints(
-        self,
-        held_asset_pose: torch.Tensor,
-        num_keypoints: int = 3,
-        asset_size: tuple[float, float, float] = (0.007986, 0.007986, 0.05),
-        max_rel_pos: tuple[float, float, float] = (1.0, 1.0, 1.0),
-        out: torch.Tensor | None = None,
-    ):
-        """Compute keypoint positions for the held asset.
-
-        Keypoint positions are expressed relative to the middle point of the
-        finger. The asset transform is assumed to be located at the center of
-        the asset.
-
-        Args:
-            held_asset_pose: Local position and orientation of the asset center,
-                with shape ``(N, 7)``. The pose contains three position values (units are in [m])
-                followed by four orientation values (quaternion).
-            num_keypoints: Number of keypoints to compute. Defaults to 3.
-            asset_size: Asset dimensions along the X, Y, and Z axes, in meters.
-                Defaults to ``(0.007986, 0.007986, 0.05)``.
-            max_rel_pos: Maximum allowed relative position along each axis (x,y,z).
-                Relative positions exceeding these limits are clamped to the
-                fixed value (-1, -1, -1). (x,y) correspond to gelpad (width, height) and z to gelpad depth.
-            out: Optional output buffer with shape ``(N, num_keypoints, 3)``.
-                If provided, the result is written into this tensor. Otherwise,
-                a new tensor is allocated.
-
-        Returns:
-            A tensor containing the keypoint positions, with shape
-            ``(N, num_keypoints, 3)``. If ``out`` is provided, the returned
-            tensor is the same object as ``out``.
-        """
-        num_envs = held_asset_pose.shape[0]
-        if out is None:
-            out = torch.ones(
-                num_envs,
-                num_keypoints,
-                3,
-                dtype=torch.float32,
-                device=held_asset_pose.device,
-            )
-        else:
-            out[:] = 1.0
-
-        half_asset_height = asset_size[2] / 2.0
-
-        position = held_asset_pose[:, :3]
-        axis_offset_local = torch.zeros_like(position)
-        axis_offset_local[:, 2] = half_asset_height
-        quat = held_asset_pose[:, 3:]
-
-        axis_offset_world = quat_apply(quat, axis_offset_local)
-
-        # # Code assumes that XForm is at the center of the held object.
-        # top_position = position + axis_offset_world
-        # center_position = position
-        # bottom_position = position - axis_offset_world
-
-        # Code assumes that XForm is at the bottom of the held object.
-        top_position = position + 2 * axis_offset_world
-        center_position = position + axis_offset_world
-        bottom_position = position
-
-        # local env 3D positions of keypoints
-        out[:, 0] = top_position
-        out[:, 1] = center_position
-        out[:, 2] = bottom_position
-
-        # Relative position to the finger midpoint
-        out -= self.fingertip_midpoint_pos.unsqueeze(1)
-
-        # Check if keypoint is in sensor area. If not, set value (-1,-1,-1) for the keypoint
-        max_pos = torch.as_tensor(
-            max_rel_pos,
-            dtype=out.dtype,
-            device=out.device,
-        )
-        exceeds_limit = (out.abs() > max_pos).any(dim=-1, keepdim=True)
-
-        # Replace invalid keypoints with a fixed value.
-        invalid_value = torch.ones(
-            3,
-            dtype=out.dtype,
-            device=out.device,
-        ) * (-1.0)
-
-        out = torch.where(
-            exceeds_limit,
-            invalid_value,
-            out,
-        )
-
-        return out
-
     def _set_debug_vis_impl(self, debug_vis: bool):
         super()._set_debug_vis_impl(debug_vis)
-
-        # Spawn visualization for current regressed keypoints and ground_truth keypoints
-        num_keypoints = self.num_keypoints
-        self.gt_keypoint_markers: list[VisualizationMarkers] = []
-        self.regressed_keypoint_markers: list[VisualizationMarkers] = []
-        for i in range(num_keypoints):
-            regresssed_marker = VisualizationMarkers(
-                VisualizationMarkersCfg(
-                    prim_path=f"/World/Visuals/regressed_keypoint_{i}",
-                    markers={
-                        "sphere": sim_utils.SphereCfg(
-                            radius=0.004,
-                            visual_material=sim_utils.PreviewSurfaceCfg(
-                                diffuse_color=(0.0, 0.0, 0.5),
-                                opacity=0.1,
-                            ),
-                        )
-                    },
-                )
-            )
-            self.regressed_keypoint_markers.append(regresssed_marker)
-
-            gt_marker = VisualizationMarkers(
-                VisualizationMarkersCfg(
-                    prim_path=f"/World/Visuals/gt_keypoint_{i}",
-                    markers={
-                        "sphere": sim_utils.SphereCfg(
-                            radius=0.004,
-                            visual_material=sim_utils.PreviewSurfaceCfg(
-                                diffuse_color=(0.5, 0.0, 0.0),
-                                opacity=0.1,
-                            ),
-                        )
-                    },
-                )
-            )
-            self.gt_keypoint_markers.append(gt_marker)
+        if debug_vis and self._keypoint_visualizer is None:
+            self._keypoint_visualizer = KeypointVisualizer(offset=self.cfg.marker_offset)
 
     def _debug_vis_callback(self, event):
         super()._debug_vis_callback(event)
-
-        if not hasattr(self, "fingertip_midpoint_pos"):
+        if self._keypoint_visualizer is None or not hasattr(self, "fingertip_midpoint_pos"):
             return
 
-        # Update the visualizations of keypoints
-        if hasattr(self, "feature_extractor_embeddings"):
-            # feature_extractor embeddings are the flattened keypoints of each env. So we need to reshape the tensor
-            regressed_keypoint_pos = self.feature_extractor_embeddings[:].reshape(self.num_envs, 3, 3)
-            gt_keypoint_pos = self.gt_keypoints
-            for i in range(regressed_keypoint_pos.shape[1]):
-                regressed_pos = regressed_keypoint_pos[:, i]
-                estimated_held_asset_pos = self.fingertip_midpoint_pos[:, :3] + regressed_pos
-                estimated_held_asset_pos_w = estimated_held_asset_pos + self.scene.env_origins
-                self.regressed_keypoint_markers[i].visualize(translations=estimated_held_asset_pos_w)
-
-                gt_pos = gt_keypoint_pos[:, i]
-                gt_held_asset_pos = self.fingertip_midpoint_pos[:, :3] + gt_pos
-                gt_held_asset_pos_w = gt_held_asset_pos + self.scene.env_origins
-                self.gt_keypoint_markers[i].visualize(translations=gt_held_asset_pos_w)
+        ft_pos_w = self.fingertip_midpoint_pos + self.scene.env_origins
+        ft_quat = self.fingertip_midpoint_quat
+        # not set before the first observation; on the real system there is no ground truth
+        gt_contact = getattr(self, "_gt_contact", None)
+        gt_mm = self.gt_keypoints_mm if gt_contact is not None else None
+        self._keypoint_visualizer.show("gt", gt_mm, ft_pos_w, ft_quat, mask=gt_contact)
+        pred_mm = getattr(self, "_pred_keypoints_mm", None)
+        self._keypoint_visualizer.show("pred", pred_mm, ft_pos_w, ft_quat, mask=getattr(self, "_pred_visible", None))

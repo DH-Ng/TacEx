@@ -8,8 +8,8 @@ from tacex.simulation_approaches.contact import ContactRandomizationCfg, Contact
 from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
 
 from ..factory_tasks_cfg import GearMesh, NutThread, PegInsert
-from .factory_tactile_env_cfg import OBS_DIM_CFG, STATE_DIM_CFG, FactoryTactileEnvCfg
-from .feature_extractor_tactile_rgb_images import TactileRGBFeatureExtractorCfg
+from .factory_tactile_env_cfg import FactoryTactileEnvCfg
+from .feature_extractor import TactileFeatureExtractorCfg
 
 _CONTACT_SIM_CFG = ContactSimulatorCfg(
     threshold_mm=0.15,
@@ -51,31 +51,6 @@ _SENSOR_CFG = GELSIGHT_MINI_TAXIM_CFG.replace(
 
 @configclass
 class FactoryTactileDepthEnvCfg(FactoryTactileEnvCfg):
-    obs_order: list = [
-        "fingertip_pos_rel_fixed",
-        "fingertip_quat",
-        "ee_linvel",
-        "ee_angvel",
-        "tactile_features",
-    ]
-    obs_dim_cfg = OBS_DIM_CFG | {"tactile_features": 9}
-
-    state_order: list = [
-        "fingertip_pos",
-        "fingertip_quat",
-        "ee_linvel",
-        "ee_angvel",
-        "joint_pos",
-        "held_pos",
-        "held_pos_rel_fixed",
-        "held_quat",
-        "fixed_pos",
-        "fixed_quat",
-        "tactile_features",
-        "gt_keypoints",
-    ]
-    state_dim_cfg = STATE_DIM_CFG | {"tactile_features": 9}
-
     gsmini_left = _SENSOR_CFG.copy()
     gsmini_right = _SENSOR_CFG.replace(prim_path="/World/envs/env_.*/Robot/gelsight_mini_case_right")
     """The latency lags of the right sensor follow the ones of the left sensor."""
@@ -85,8 +60,7 @@ class FactoryTactileDepthEnvCfg(FactoryTactileEnvCfg):
     max_depth_mm: float = 2.5
     """Contact depth which is mapped to 1 in "depth" mode (larger depths are clipped)."""
 
-    tactile_depth_feature_extractor = TactileRGBFeatureExtractorCfg(
-        write_image_to_file=False,
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         save_step_frequency=1200,
     )
 
@@ -114,14 +88,15 @@ class FactoryTaskNutThreadTactileDepthCfg(FactoryTactileDepthEnvCfg):
 
 @configclass
 class FactoryTaskPegInsertTactileDepthPlayCfg(FactoryTaskPegInsertTactileDepthCfg):
-    """Without randomization; keeps the latency. Loads the newest extractor checkpoint of its log dir."""
+    """With keypoint markers and without randomization; keeps the latency. Loads the newest extractor checkpoint of its log dir."""
+
+    debug_vis = True
 
     gsmini_left = _SENSOR_CFG.replace(contact_sim_cfg=ContactSimulatorCfg())
     gsmini_right = _SENSOR_CFG.replace(
         prim_path="/World/envs/env_.*/Robot/gelsight_mini_case_right", contact_sim_cfg=ContactSimulatorCfg()
     )
-    tactile_depth_feature_extractor = TactileRGBFeatureExtractorCfg(
+    tactile_feature_extractor = TactileFeatureExtractorCfg(
         train=False,
         load_checkpoint=True,
-        write_image_to_file=False,
     )

@@ -24,8 +24,14 @@ from .factory_tactile_env_cfg import (
 )
 from .factory_tactile_single_sensor_env import FactoryTactileSingleEnv
 from .factory_tactile_single_sensor_env_cfg import (
+    FactoryTaskGearMeshTactilePoseCfg,
+    FactoryTaskGearMeshTactilePosePlayCfg,
     FactoryTaskGearMeshTactileSingleCfg,
+    FactoryTaskNutThreadTactilePoseCfg,
+    FactoryTaskNutThreadTactilePosePlayCfg,
     FactoryTaskNutThreadTactileSingleCfg,
+    FactoryTaskPegInsertTactilePoseCfg,
+    FactoryTaskPegInsertTactilePosePlayCfg,
     FactoryTaskPegInsertTactileSingleCfg,
     FactoryTaskPegInsertTactileSinglePlayCfg,
 )
@@ -133,6 +139,26 @@ for task_name, env_cfg, agent_cfg in (
     gym.register(
         id=f"TacEx-Factory-{task_name}-v0",
         entry_point=f"{__name__}.factory_tactile_depth_single_sensor_env:FactoryTactileDepthSingleEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": env_cfg,
+            "rl_games_cfg_entry_point": f"{agents.__name__}:{agent_cfg}.yaml",
+        },
+    )
+
+# --- Right sensor with a frozen, pretrained estimator (scripts/tactile_pose of TacEx-Sim2Real)
+# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-PegInsert-Direct-TactilePose-v0 --num_envs 128 --enable_cameras env.tactile_feature_extractor.checkpoint_path=<best.pt> agent.params.config.full_experiment_name=peg_insert_tactile_pose
+for task_name, env_cfg, agent_cfg in (
+    ("PegInsert-Direct-TactilePose", FactoryTaskPegInsertTactilePoseCfg, "rl_games_ppo_tactile_cfg"),
+    ("PegInsert-Direct-TactilePose-Play", FactoryTaskPegInsertTactilePosePlayCfg, "rl_games_ppo_tactile_cfg"),
+    ("GearMesh-Direct-TactilePose", FactoryTaskGearMeshTactilePoseCfg, "rl_games_ppo_tactile_cfg"),
+    ("GearMesh-Direct-TactilePose-Play", FactoryTaskGearMeshTactilePosePlayCfg, "rl_games_ppo_tactile_cfg"),
+    ("NutThread-Direct-TactilePose", FactoryTaskNutThreadTactilePoseCfg, "rl_games_ppo_tactile_nut_cfg"),
+    ("NutThread-Direct-TactilePose-Play", FactoryTaskNutThreadTactilePosePlayCfg, "rl_games_ppo_tactile_nut_cfg"),
+):
+    gym.register(
+        id=f"TacEx-Factory-{task_name}-v0",
+        entry_point=f"{__name__}.factory_tactile_single_sensor_env:FactoryTactileSingleEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": env_cfg,

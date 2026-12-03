@@ -93,6 +93,8 @@ class FactoryUipcEnv(UipcRLEnv):
             (self.num_envs, self._robot.num_joints), device=self.device
         )
         self.ema_factor = self.cfg.ctrl.ema_factor
+        self.pos_action_bounds_low = torch.tensor(self.cfg.ctrl.pos_action_bounds_low, device=self.device)
+        self.pos_action_bounds_high = torch.tensor(self.cfg.ctrl.pos_action_bounds_high, device=self.device)
         self.dead_zone_thresholds = None
 
         # Fixed asset.
@@ -371,15 +373,15 @@ class FactoryUipcEnv(UipcRLEnv):
         rot_actions = rot_actions * self.rot_threshold
 
         ctrl_target_fingertip_midpoint_pos = self.fingertip_midpoint_pos + pos_actions
-        # To speed up learning, never allow the policy to move more than 5cm away from the base.
+        # To speed up learning, never allow the policy to move too far away from the base.
         fixed_pos_action_frame = (
             self.fixed_pos_obs_frame + self.init_fixed_pos_obs_noise
         )
         delta_pos = ctrl_target_fingertip_midpoint_pos - fixed_pos_action_frame
         pos_error_clipped = torch.clip(
             delta_pos,
-            -self.cfg.ctrl.pos_action_bounds[0],
-            self.cfg.ctrl.pos_action_bounds[1],
+            self.pos_action_bounds_low,
+            self.pos_action_bounds_high,
         )
         ctrl_target_fingertip_midpoint_pos = fixed_pos_action_frame + pos_error_clipped
 
