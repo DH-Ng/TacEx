@@ -35,9 +35,9 @@ from .reset_with_IK_solver import (  # need to import BallRollingEnv here, other
     BallRollingIKResetEnvCfg,
 )
 
-# isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Privileged-Reset-with-IK-solver_v0 --num_envs 1000
+# isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Privileged-Reset-with-IK-solver-v0 --num_envs 1000
 gym.register(
-    id="TacEx-Ball-Rolling-Privileged-Reset-with-IK-solver_v0",
+    id="TacEx-Ball-Rolling-Privileged-Reset-with-IK-solver-v0",
     entry_point=f"{__name__}.reset_with_IK_solver:BallRollingIKResetEnv",
     disable_env_checker=True,
     kwargs={
@@ -54,9 +54,9 @@ from .without_reaching import (
     BallRollingWithoutReachingEnvCfg,
 )
 
-# isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Privileged-Without-Reaching_v0 --num_envs 1000
+# isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Privileged-Without-Reaching-v0 --num_envs 1000
 gym.register(
-    id="TacEx-Ball-Rolling-Privileged-Without-Reaching_v0",
+    id="TacEx-Ball-Rolling-Privileged-Without-Reaching-v0",
     entry_point=f"{__name__}.without_reaching:BallRollingWithoutReachingEnv",
     disable_env_checker=True,
     kwargs={

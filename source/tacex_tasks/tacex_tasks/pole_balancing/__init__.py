@@ -1,6 +1,6 @@
 """
-Ball Rolling Environments:
-Goal is to roll a ball to a random target position.
+Pole Balancing Environment:
+Goal is to balance a pole while moving the end-effector to a random target position.
 """
 
 import gymnasium as gym

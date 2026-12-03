@@ -62,9 +62,9 @@ gym.register(
     },
 )
 
-# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-GearInsert-Direct-Tactile-v0 --num_envs 128 --enable_cameras agent.params.config.full_experiment_name=gear_insert_tactile
+# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-GearMesh-Direct-Tactile-v0 --num_envs 128 --enable_cameras agent.params.config.full_experiment_name=gear_insert_tactile
 gym.register(
-    id="TacEx-Factory-GearInsert-Direct-Tactile-v0",
+    id="TacEx-Factory-GearMesh-Direct-Tactile-v0",
     entry_point=f"{__name__}.factory_tactile_env:FactoryTactileEnv",
     disable_env_checker=True,
     kwargs={
@@ -111,7 +111,7 @@ gym.register(
 for task_name, env_cfg, agent_cfg in (
     ("PegInsert-Direct-TactileDepth", FactoryTaskPegInsertTactileDepthCfg, "rl_games_ppo_tactile_cfg"),
     ("PegInsert-Direct-TactileDepth-Play", FactoryTaskPegInsertTactileDepthPlayCfg, "rl_games_ppo_tactile_cfg"),
-    ("GearInsert-Direct-TactileDepth", FactoryTaskGearMeshTactileDepthCfg, "rl_games_ppo_tactile_cfg"),
+    ("GearMesh-Direct-TactileDepth", FactoryTaskGearMeshTactileDepthCfg, "rl_games_ppo_tactile_cfg"),
     ("NutThread-Direct-TactileDepth", FactoryTaskNutThreadTactileDepthCfg, "rl_games_ppo_tactile_nut_cfg"),
 ):
     gym.register(
@@ -133,7 +133,7 @@ for task_name, env_cfg, agent_cfg in (
         FactoryTaskPegInsertTactileDepthSinglePlayCfg,
         "rl_games_ppo_tactile_cfg",
     ),
-    ("GearInsert-Direct-TactileDepth-Single", FactoryTaskGearMeshTactileDepthSingleCfg, "rl_games_ppo_tactile_cfg"),
+    ("GearMesh-Direct-TactileDepth-Single", FactoryTaskGearMeshTactileDepthSingleCfg, "rl_games_ppo_tactile_cfg"),
     ("NutThread-Direct-TactileDepth-Single", FactoryTaskNutThreadTactileDepthSingleCfg, "rl_games_ppo_tactile_nut_cfg"),
 ):
     gym.register(

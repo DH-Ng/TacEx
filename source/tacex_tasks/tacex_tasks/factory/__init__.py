@@ -67,9 +67,9 @@ gym.register(
 
 
 ### Gear Insertion
-# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-GearInsert-Direct-IK-JointControl-v0 --num_envs 64 agent.params.config.full_experiment_name=gear_insert_ik
+# isaaclab -p ./scripts/reinforcement_learning/rl_games/train.py --task TacEx-Factory-GearMesh-Direct-IK-JointControl-v0 --num_envs 64 agent.params.config.full_experiment_name=gear_insert_ik
 gym.register(
-    id="TacEx-Factory-GearInsert-Direct-IK-JointControl-v0",
+    id="TacEx-Factory-GearMesh-Direct-IK-JointControl-v0",
     entry_point="tacex_tasks.factory:FactoryIKJointControlEnv",
     disable_env_checker=True,
     kwargs={
