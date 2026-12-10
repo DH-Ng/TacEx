@@ -1,4 +1,4 @@
-# TacEx docker image -> Specifically for Isaac ver. 5.1 (and Isaac Lab 2.3.0).
+# TacEx docker image -> Specifically for Isaac ver. 5.1 (and Isaac Lab 2.3.2).
 ARG ISAACLAB_BASE_IMAGE_ARG=isaac-lab-base
 
 ARG UBUNTU_VERSION=24.04

@@ -1,5 +1,5 @@
-For the TacEx container **you need the Isaac Lab docker image with Isaac Sim 4.5**. If you have, go directly to [Build TacEx Image](Docker-Container-Setup#build-tacex-image).\
-Otherwise, you need to build the docker image with **Isaac Lab 2.1.1**.
+For the TacEx container **you need the Isaac Lab docker image with Isaac Sim 5.1**. If you have, go directly to [Build TacEx Image](Docker-Container-Setup#build-tacex-image).\
+Otherwise, you need to build the docker image with **Isaac Lab 2.3.2**.
 Below is a short summary for this and the full guide can be found [here](https://isaac-sim.github.io/IsaacLab/main/source/deployment/docker.html#docker-guide).
 
 <details><summary> Build Isaac Lab Base Image</summary>
@@ -19,8 +19,8 @@ You need to have the Isaac Lab repo cloned:
 ```bash
 git clone https://github.com/isaac-sim/IsaacLab
 cd IsaacLab
-# use Isaac Lab version 2.1.1
-git checkout v2.1.1
+# use Isaac Lab version 2.3.2
+git checkout v2.3.2
 ```
 
 Then you can build the base image via:
@@ -115,7 +115,7 @@ python /workspace/tacex/scripts/benchmarking/tactile_sim_performance/run_ball_ro
 
 # Livestreaming
 
-Use the [streaming client](https://docs.isaacsim.omniverse.nvidia.com/4.5.0/installation/download.html#isaac-sim-latest-release) to view the Isaac Sim GUI.
+Use the [streaming client](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/download.html#isaac-sim-latest-release) to view the Isaac Sim GUI.
 
 Example usage:
 - open the Streaming Client

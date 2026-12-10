@@ -1,5 +1,5 @@
 If you have a working Isaac Lab environment, you can directly [install TacEx](Local-Installation#installing-tacex).\
-Otherwise, **you need to install Isaac Sim 5.1 and Isaac Lab 2.3.0**.
+Otherwise, **you need to install Isaac Sim 5.1 and Isaac Lab 2.3.2**.
 Below is a quick summary, but here is the [full installation guide](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html).
 
 <details>
