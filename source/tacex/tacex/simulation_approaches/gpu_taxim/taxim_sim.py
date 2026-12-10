@@ -52,7 +52,7 @@ class TaximSimulator(GelSightSimulator):
 
         # torch backend is required: this wrapper (and FOTS) operate on torch tensors
         self._taxim: Taxim = Taxim(
-            calib_folder=calib_folder, backend="torch", device=self._device, params=self._taxim_parameters(calib_folder)
+            calib_folder=calib_folder, device=self._device, params=self._taxim_parameters(calib_folder)
         )
 
         # -- randomization and custom background(s)
@@ -177,9 +177,7 @@ class TaximSimulator(GelSightSimulator):
             self._rest_img = self._pool_rest_img[self._applied_background_index]
             return
         w, h = self.cfg.tactile_img_res
-        self._rest_img = self._render(
-            torch.zeros((1, h, w), device=self._device), torch.zeros(1, device=self._device)
-        )
+        self._rest_img = self._render(torch.zeros((1, h, w), device=self._device), torch.zeros(1, device=self._device))
 
     def no_contact_images(self) -> tuple[torch.Tensor, torch.Tensor]:
         if self._background_pool is None:
