@@ -17,8 +17,6 @@ Arguments are:
 - `--env`, which defines which env is used. Current Options are:
   - `physx_rigid`: physx rigid gelpad
   - `uipc`: soft gelpad simulated via UIPC
-  - `uipc_textured`: soft gelpad simulated via UIPC.
-    - The gelpad also has a marker texture and a camera is used to get the RGB image of this texture.
 - `--num_envs`, which defines how many environments should be simulated.
   - **Currently the UIPC based envs can only be run with `--num_envs=1`**
 - `--debug_vis`, which toggles rendering of the sensor output in the gui on
@@ -26,8 +24,8 @@ Arguments are:
 
 Example call:
 ```bash
-# runs the ball rolling experiment with the uipc_textured env, 1 env and with showing the sensor outputs in the GUI
-isaaclab -p ./scripts/benchmarking/tactile_sim_performance/run_ball_rolling_experiment.py --env uipc_textured --num_envs 1 --debug_vis
+# runs the ball rolling experiment with the uipc env, 1 env and with showing the sensor outputs in the GUI
+isaaclab -p ./scripts/benchmarking/tactile_sim_performance/run_ball_rolling_experiment.py --env uipc --num_envs 1 --debug_vis
 ```
 
 To visualize the tactile output:

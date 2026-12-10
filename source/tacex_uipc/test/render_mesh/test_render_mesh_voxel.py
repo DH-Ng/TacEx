@@ -49,7 +49,7 @@ def result():
     gel = UipcDeformableObject(
         UipcDeformableObjectCfg(
             prim_path="/World/Gelpad",
-            spawn=sim_utils.UsdFileCfg(usd_path=f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini/Gelpad_low_res.usd"),
+            spawn=sim_utils.UsdFileCfg(usd_path=f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini/Gelpad.usd"),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, GEL_Z)),
             mesh_cfg=VoxelTetMeshCfg(resolution=12),
             # soft gel: the dent depths checked below are set for it

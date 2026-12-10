@@ -22,8 +22,9 @@ simulation_app = AppLauncher(headless=True, enable_cameras=True).app
 """Rest everything follows."""
 
 import numpy as np
-import pytest
 import torch
+
+import pytest
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg, RigidObject, RigidObjectCfg
@@ -32,6 +33,7 @@ from tacex import GelSightSensor
 
 from tacex_assets import TACEX_ASSETS_DATA_DIR
 from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_FEM_CFG
+
 from tacex_uipc import UipcSim, UipcSimCfg
 from tacex_uipc.objects import UipcDeformableObject, UipcDeformableObjectCfg, UipcRigidObject, UipcRigidObjectCfg
 from tacex_uipc.objects.constraints.uipc_carrier_attachment import (
@@ -45,7 +47,7 @@ GROUND_Z = 0.005
 BALL_RADIUS = 0.005
 GELPAD_OFFSET = 0.024  # gelpad underside in the case frame (as in Sensor.usd)
 GEL_HEIGHT = 0.004
-CASE_QUAT = (0.0, 1.0, 0.0, 0.0)  # (w, x, y, z): 180 deg about x, gel facing down
+CASE_QUAT = (1.0, 0.0, 0.0, 0.0)  # (w, x, y, z): 180 deg about x, gel facing down
 SENSOR_DIR = f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini"
 
 SETTLE_STEPS = 20
@@ -86,7 +88,7 @@ def run():
     gel = UipcDeformableObject(
         UipcDeformableObjectCfg(
             prim_path="/World/Gelpad",
-            spawn=sim_utils.UsdFileCfg(usd_path=f"{SENSOR_DIR}/Gelpad_low_res.usd"),
+            spawn=sim_utils.UsdFileCfg(usd_path=f"{SENSOR_DIR}/Gelpad.usd"),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, z0 - GELPAD_OFFSET), rot=CASE_QUAT),
             mesh_cfg=TetMeshCfg(stop_quality=8, max_its=100, edge_length_r=1 / 20),
             constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
@@ -101,9 +103,7 @@ def run():
             constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),
         ),
     )
-    UipcIsaacCarrierAttachments(
-        UipcIsaacCarrierAttachmentsCfg(isaaclab_rigid_body_prim_path="/World/Case"), gel, case
-    )
+    UipcIsaacCarrierAttachments(UipcIsaacCarrierAttachmentsCfg(isaaclab_rigid_body_prim_path="/World/Case"), gel, case)
     sensor = GelSightSensor(
         GELSIGHT_MINI_TAXIM_FEM_CFG.replace(prim_path="/World/Case", debug_vis=False), gelpad_obj=gel
     )

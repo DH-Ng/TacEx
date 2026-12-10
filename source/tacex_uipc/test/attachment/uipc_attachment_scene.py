@@ -1,7 +1,7 @@
 """Shared scene and checks for the UIPC attachment tests (pure UIPC, no tactile simulation).
 
 Scene: an Isaac rigid body with the GelSight Mini case geometry (``Case.usd``: case + plate collision meshes) whose
-pose is scripted, a UIPC gelpad (``Gelpad_low_res.usd``, StableNeoHookean) attached to it at the same relative pose as
+pose is scripted, a UIPC gelpad (``Gelpad.usd``, StableNeoHookean) attached to it at the same relative pose as
 in the GelSight Mini asset, and a UIPC ball (affine body) resting on the UIPC ground. The case points down (rotated
 180 deg about x) and follows the trajectory:
 
@@ -107,7 +107,7 @@ def build_scene(attachment: str):
     # gel at the case pose, shifted by GELPAD_OFFSET along the case's z (pointing down after the rotation)
     gel_cfg = UipcDeformableObjectCfg(
         prim_path="/World/Gelpad",
-        spawn=sim_utils.UsdFileCfg(usd_path=f"{SENSOR_DIR}/Gelpad_low_res.usd"),
+        spawn=sim_utils.UsdFileCfg(usd_path=f"{SENSOR_DIR}/Gelpad.usd"),
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, z0 - GELPAD_OFFSET), rot=CASE_QUAT),
         mesh_cfg=TetMeshCfg(stop_quality=8, max_its=100, edge_length_r=1 / 20),
         constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),

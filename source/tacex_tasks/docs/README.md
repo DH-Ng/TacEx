@@ -29,7 +29,6 @@ Run the commands from the root of the repository. Environments with camera-based
 | `factory/tactile_obs` | [see below](#factory-tasks-with-tactile-observations) | rl_games |
 | `factory/marker_motion` | `TacEx-Factory-PegInsert-Direct-Tactile-Marker[-Play]-v0` | rl_games |
 | `factory/uipc_env` | `TacEx-Factory-Uipc-PegInsert-Direct-v0` | rl_games |
-| `inhand` | `TacEx-Repose-Cube-Allegro-v0` | rl_games, rsl_rl, skrl |
 | `pole_balancing` | `TacEx-Pole-Balancing-Base-v0` | skrl |
 | `reaching` | `TacEx-Reach-Franka-Direct-v0`, `TacEx-Reach-Franka-Direct-No-Vel-v0` | rl_games, rsl_rl, skrl |
 

@@ -15,7 +15,7 @@ simulation_app = app_launcher.app
 """Rest everything follows."""
 
 import pytest
-from pxr import Gf, Usd, UsdGeom
+from pxr import Gf, Usd, UsdGeom, UsdShade
 
 from tacex_assets import TACEX_ASSETS_DATA_DIR
 from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
@@ -33,9 +33,9 @@ def _gripper(usd: str, side: str):
     )
 
 
-def _single(usd: str, gelpad: str = "gelsight_mini_gelpad"):
+def _single(usd: str):
     root = "/panda_arm_single_adapter"
-    return pytest.param(f"{_SINGLE}/{usd}.usd", f"{root}/gelsight_mini_case", f"{root}/{gelpad}/mesh")
+    return pytest.param(f"{_SINGLE}/{usd}.usd", f"{root}/gelsight_mini_case", f"{root}/gelsight_mini_gelpad/mesh")
 
 
 # add new robot assets with GelSight Mini sensors here: (usd file, sensor case prim, gelpad mesh prim)
@@ -45,9 +45,7 @@ ASSETS = [
     _gripper("uipc_gelpads", "left"),
     _gripper("uipc_gelpads", "right"),
     _single("physx_rigid_gelpad"),
-    _single("physx_soft_gelpad"),
     _single("uipc_gelpad"),
-    _single("uipc_textured_gelpad", "gelsight_mini_gelpad_textured"),
 ]
 
 
@@ -66,3 +64,49 @@ def test_gel_surface_position(usd, case_path, mesh_path):
         f"gel surface of {mesh_path} is {1000 * surface:.3f} mm in front of the camera, "
         f"the sensor expects {1000 * expected:.3f} mm"
     )
+
+
+@pytest.mark.parametrize("usd, case_path, mesh_path", ASSETS)
+def test_plate_limits_the_indentation(usd, case_path, mesh_path):
+    """A grasped object is stopped by the plate collider (its front + rest offset) at ``max_indentation_depth``."""
+    stage = Usd.Stage.Open(f"{TACEX_ASSETS_DATA_DIR}/{usd}")
+    case = stage.GetPrimAtPath(case_path)
+    cache = UsdGeom.XformCache()
+
+    def stop(name: str) -> float:
+        mesh = stage.GetPrimAtPath(f"{case_path}/{name}/mesh")
+        mesh_to_case = cache.GetLocalToWorldTransform(mesh) * cache.GetLocalToWorldTransform(case).GetInverse()
+        front = max(mesh_to_case.Transform(Gf.Vec3d(p))[2] for p in UsdGeom.Mesh(mesh).GetPointsAttr().Get())
+        return front * UsdGeom.GetStageMetersPerUnit(stage) + mesh.GetAttribute("physxCollision:restOffset").Get()
+
+    cfg = GELSIGHT_MINI_TAXIM_CFG
+    depth = cfg.get_gel_surface_to_camera_distance_m() - stop("plate")
+    assert depth == pytest.approx(cfg.max_indentation_depth, abs=TOLERANCE_M)
+    assert stop("case") < stop("plate"), "the case would stop the object before the plate does"
+
+
+@pytest.mark.parametrize("usd, case_path, mesh_path", ASSETS)
+def test_gelpad_mesh_is_welded(usd, case_path, mesh_path):
+    stage = Usd.Stage.Open(f"{TACEX_ASSETS_DATA_DIR}/{usd}")
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(mesh_path))
+    points = [tuple(p) for p in mesh.GetPointsAttr().Get()]
+    assert len(points) == len(set(points)), "gelpad mesh has duplicated vertices"
+
+
+@pytest.mark.parametrize("usd, case_path, mesh_path", ASSETS)
+def test_sensor_meshes_are_hidden_from_the_sensor_camera(usd, case_path, mesh_path):
+    """The camera sits behind the gel and plate: without these primvars they show up in its depth image."""
+    stage = Usd.Stage.Open(f"{TACEX_ASSETS_DATA_DIR}/{usd}")
+    for path in (mesh_path, f"{case_path}/plate/mesh", f"{case_path}/case/mesh"):
+        for name in ("doNotCastShadows", "invisibleToSecondaryRays"):
+            assert stage.GetPrimAtPath(path).GetAttribute(f"primvars:{name}").Get() is True, f"{path}: {name}"
+
+
+@pytest.mark.parametrize("usd, case_path, mesh_path", ASSETS)
+def test_gelpad_is_cut_out(usd, case_path, mesh_path):
+    """Isaac Lab 3.0 renders the gel despite the primvars, the sensor would read a full indentation."""
+    stage = Usd.Stage.Open(f"{TACEX_ASSETS_DATA_DIR}/{usd}")
+    material = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(mesh_path)).ComputeBoundMaterial()[0]
+    shader = UsdShade.Shader(material.GetPrim().GetChildren()[0])
+    assert shader.GetInput("enable_opacity").Get() is True
+    assert shader.GetInput("opacity_constant").Get() < shader.GetInput("opacity_threshold").Get()

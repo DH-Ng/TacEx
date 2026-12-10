@@ -39,7 +39,7 @@ GEL_HEIGHT = 0.004
 NUM_STEPS = 60
 BALL_DENSITY = 2e4
 """Heavy ball, so that it dents the gel noticeably."""
-GEL_USD = f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini/Gelpad_low_res.usd"
+GEL_USD = f"{TACEX_ASSETS_DATA_DIR}/Sensors/GelSight_Mini/Gelpad.usd"
 BALL_USD = f"{TACEX_ASSETS_DATA_DIR}/Props/ball_wood.usd"
 
 

@@ -1,7 +1,7 @@
 """Franka panda arm, equipped with a single GelSight Mini sensor, rolls a ball around with running tactile simulation.
 
 Arguments:
---env [physx_rigid, uipc, uipc_textured]
+--env [physx_rigid, uipc]
 
 Run with:
 python scripts/benchmarking/tactile_sim_performance/run_ball_rolling_experiment.py --env uipc --debug_vis
@@ -20,7 +20,7 @@ parser.add_argument(
     "--env",
     type=str,
     default="physx_rigid",
-    help="What type of env cfg should be used. Options: [physx_rigid, uipc, uipc_textured]. Defaults to physx_rigid",
+    help="What type of env cfg should be used. Options: [physx_rigid, uipc]. Defaults to physx_rigid",
 )
 # parser.add_argument("--track_sys", type=bool, default=True, help="Whether to track system utilization.")
 parser.add_argument(
@@ -53,7 +53,6 @@ import carb
 import pynvml
 from envs.ball_rolling_physx_rigid import PhysXRigidEnv, PhysXRigidEnvCfg
 from envs.ball_rolling_uipc import UipcEnv, UipcEnvCfg
-from envs.ball_rolling_uipc_texture import UipcTexturedEnv, UipcTexturedEnvCfg
 
 """ System diagnosis
 
@@ -286,10 +285,8 @@ def main():
         env_cfg = PhysXRigidEnvCfg()
     elif args_cli.env == "uipc":
         env_cfg = UipcEnvCfg()
-    elif args_cli.env == "uipc_textured":
-        env_cfg = UipcTexturedEnvCfg()
     else:
-        raise RuntimeError("Env not found. Try `--env physx_rigid` or `--env uipc` or `--env uipc_textured`.")
+        raise RuntimeError("Env not found. Try `--env physx_rigid` or `--env uipc`.")
 
     # override configurations with non-hydra CLI arguments
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
@@ -300,12 +297,9 @@ def main():
         experiment = PhysXRigidEnv(env_cfg)
     elif args_cli.env == "uipc":
         experiment = UipcEnv(env_cfg)
-    elif args_cli.env == "uipc_textured":
-        experiment = UipcTexturedEnv(env_cfg)
 
     # # experiment = PhysXRigidEnv(PhysXRigidEnvCfg())
     # # experiment = UipcEnv(UipcEnvCfg())
-    # experiment = UipcTexturedEnv(UipcTexturedEnvCfg())
 
     # Now we are ready!
     print("[INFO]: Setup complete...")

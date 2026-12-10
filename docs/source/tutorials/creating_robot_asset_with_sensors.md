@@ -12,18 +12,25 @@ First, open the Isaac GUI.
 ![alt text](../_static/tutorials/creating_robot_asset_with_sensors/rel_asset_path.png)
 
 - move sensor case to desired position and attach with fixed joint to the articulation
-- import gelpad asset `source/tacex_assets/tacex_assets/data/Sensors/GelSight_Mini/Gelpad_low_res.usd`
+- import gelpad asset `source/tacex_assets/tacex_assets/data/Sensors/GelSight_Mini/Gelpad.usd`
 - move gelpad asset into desired position
-- select the gelpad meshes and use the same visual material as `gelsight_mini_case/plate/mesh`, i.e. the transculent one. This will prevent that the camera includes the gelpad mesh in its rendering.
+- on the gelpad, plate and case meshes, enable `Invisible To Secondary Rays` (`primvars:invisibleToSecondaryRays`) and disable shadow casting (`primvars:doNotCastShadows`). This keeps them out of the depth image of the sensor camera, which sits behind them (`GelSight_Mini.usd` has this already).
+- Isaac Lab 3.0: its renderer (Fabric Scene Delegate) ignores these two settings for the gelpad. Give the gelpad mesh a cutout material as well (OmniPBR with `Enable Opacity`, `Opacity Amount` 0 and `Opacity Threshold` 0.5), otherwise the sensor reads a full indentation (`GelSight_Mini.usd` has this already). The gelpad is then invisible in all cameras and the viewport; disable `Enable Opacity` to see it. Transparent materials do not work, they still show up in the depth image.
+
+>[!NOTE]
+> The sensor is defined once, in `Sensors/GelSight_Mini/GelSight_Mini.usd` (case, colliders and gelpad).
+> `Case.usd` and `Gelpad.usd` only reference its two parts, so changes belong into `GelSight_Mini.usd`.
+
+>[!NOTE]
+> For another sensor geometry, `scripts/tools/create_gelsight_sensor.py` creates such an asset and its sensor config
+> from STL meshes of the case and gelpad, the camera pose and the maximum indentation depth (see `--help`).
 
 >[!NOTE]
 > We use different bodies for gelpad and sensor case to set different physics properties.
 
 ## Create Robot with PhysX rigid body gelpad
-- apply rigid body api with colliders to the gelpad
-  - select gelpad XForm
-  - press `Add -> Physics -> Rigid Body with Colliders Preset`
-  - to adjust the collider select the mesh under the Xform and scroll down to collider properties
+- select the gelpad XForm and set its variant `physics` to `physx_rigid`. This adds the rigid body, the collider and the
+  compliant contact material.
 - attach gelpad to sensor case via fixed joint (select Xform of gelpad_left and then of gelsight_mini_case-> right click -> Create -> Physics -> Joint -> Fixed Joint )
 - rename the joint to something like `FixedJointCaseLeft` to make it unique
 

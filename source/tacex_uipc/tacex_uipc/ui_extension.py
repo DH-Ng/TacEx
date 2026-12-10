@@ -89,9 +89,8 @@ PREVIEW_INTERIOR_COLOR = (1.0, 0.5, 0.0)
 PREVIEW_PRIM_PATH = "/Visuals/TacexUipcExtensionTetPreview"
 PREVIEW_OTHER_COLOR = (0.18, 0.18, 0.2)
 
-GELPAD_USD = "Sensors/GelSight_Mini/Gelpad_mid_res.usd"
-"""Gelpad of the test simulation, relative to the ``tacex_assets`` data directory (with precomputed tet mesh, back
-face at the bottom)."""
+GELPAD_USD = "Sensors/GelSight_Mini/Gelpad.usd"
+"""Gelpad of the test simulation, relative to the ``tacex_assets`` data directory (back face at the bottom)."""
 MAX_GELPAD_TETS = 100_000
 """Larger gelpads are rejected, the live view would freeze the GUI."""
 
@@ -513,8 +512,9 @@ class TacexIPCExtension(omni.ext.IExt):
                         "gelpad",
                         default_val=_default_gelpad(),
                         tooltip=(
-                            "USD file, or path of a mesh prim of the stage, with precomputed tet mesh. Its back face"
-                            " has to be flat and, after the rotation, point down (-z)."
+                            "USD file, or path of a mesh prim of the stage with precomputed tet mesh. A file without one is"
+                            " tetrahedralized with the default TetMeshCfg. The back face of the gelpad has to be flat and,"
+                            " after the rotation, point down (-z)."
                         ),
                     )
                     with ui.HStack(height=0, spacing=5):
@@ -1142,16 +1142,26 @@ def _default_gelpad() -> str:
 
 
 def _load_tet_mesh(usd_path: str) -> tuple[np.ndarray, np.ndarray]:
-    """Points (world frame, in m) and tets of the first precomputed tet mesh of a USD file."""
+    """Points (world frame, in m) and tets of a USD file.
+
+    Uses the first precomputed tet mesh. Without one, the first mesh is tetrahedralized with the default
+    :class:`TetMeshCfg`.
+    """
     stage = Usd.Stage.Open(usd_path)
     if stage is None:
         raise ValueError(f"Could not open {usd_path}.")
-    for prim in stage.Traverse():
-        if prim.IsA(UsdGeom.Mesh) and prim.GetAttribute("tet_points").HasAuthoredValue():
-            tet_points, tet_indices = _get_tet_data(prim)
-            points = _to_world(prim, tet_points) * UsdGeom.GetStageMetersPerUnit(stage)
-            return points, tet_indices.reshape(-1, 4)
-    raise ValueError(f"No precomputed tet mesh in {usd_path}.")
+    meshes = [prim for prim in stage.Traverse() if prim.IsA(UsdGeom.Mesh)]
+    if not meshes:
+        raise ValueError(f"No mesh in {usd_path}.")
+    prim = next((p for p in meshes if p.GetAttribute("tet_points").HasAuthoredValue()), None)
+    if prim is not None:
+        tet_points, tet_indices = _get_tet_data(prim)
+    else:
+        prim = meshes[0]
+        tet_points, tet_indices, _, _ = MeshGenerator(TetMeshCfg()).generate_tet_mesh_for_prim(UsdGeom.Mesh(prim))
+        tet_points, tet_indices = np.array(tet_points, dtype=np.float64), np.array(tet_indices, dtype=np.int64)
+    points = _to_world(prim, tet_points) * UsdGeom.GetStageMetersPerUnit(stage)
+    return points, tet_indices.reshape(-1, 4)
 
 
 def _load_gelpad(source: str, stage: Usd.Stage) -> tuple[np.ndarray, np.ndarray, Sdf.Path | None]:
