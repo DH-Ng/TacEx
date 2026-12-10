@@ -10,7 +10,7 @@ class GeneralGelSightMiniCfg(GelSightSensorCfg):
     """General configuration class for the Gelsight Mini sensor that contains typical values.
 
     Sensor dimensions and camera cfg are defined.
-    As well as the usual max_indentation_depth (2mm).
+    As well as the usual max_indentation_depth (2.5mm).
 
     No simulation approaches are definied here.
     """
@@ -25,7 +25,8 @@ class GeneralGelSightMiniCfg(GelSightSensorCfg):
         width=20.75 / 1000, length=25.25 / 1000, height=4 / 1000
     )
 
-    max_indentation_depth: float = 0.002
+    max_indentation_depth: float = 0.0025
+    """Matches the stop of the plate collider in the sensor assets."""
 
     sensor_camera_cfg: GelSightSensorCfg.SensorCameraCfg = GelSightSensorCfg.SensorCameraCfg(
         prim_name="Camera",
