@@ -256,7 +256,7 @@ class TacexIPCExtension(omni.ext.IExt):
                     self.log_dir = str_builder(
                         "log_dir",
                         default_val=tet.log_dir or "",
-                        tooltip="Directory for the wildmeshing console output. Empty = discard it.",
+                        tooltip="Directory for the fTetWild console output. Empty = discard it.",
                     )
 
             self._voxel_frame = frame("VoxelTetMeshCfg")
@@ -670,7 +670,6 @@ class TacexIPCExtension(omni.ext.IExt):
         prim = _get_mesh_prim(get_selected_prim_path())
         cfg = self._mesh_cfg()
 
-        # a new generator per mesh: reusing the fTetWild tetrahedralizer for a second mesh hangs
         mesh_gen = MeshGenerator(cfg)
         start = time.perf_counter()
         tet_points, tet_indices, surf_points, surf_indices = mesh_gen.generate_tet_mesh_for_prim(UsdGeom.Mesh(prim))

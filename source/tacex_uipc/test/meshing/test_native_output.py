@@ -1,6 +1,6 @@
 """Unit tests for the isolation of native console output / working directory files (``utils/native_output.py``).
 
-Pure python test (+ wildmeshing), no Isaac Sim app needed:
+Pure python test, no Isaac Sim app needed:
     python -m pytest source/tacex_uipc/test/meshing/test_native_output.py -v
 """
 
@@ -9,7 +9,6 @@ import importlib.util
 import os
 import pathlib
 
-import numpy as np
 import pytest
 
 # load the module directly: importing the `tacex_uipc` package pulls in Isaac Sim
@@ -71,20 +70,3 @@ def test_restored_on_error(workdir, capfd):
     assert os.getcwd() == str(workdir)
     _, err = capfd.readouterr()
     assert "line before failure" in err  # log tail shown for debugging
-
-
-def test_wildmeshing_isolated(workdir, capfd):
-    wm = pytest.importorskip("wildmeshing")
-    c = np.array([[x, y, z] for x in (0.0, 1.0) for y in (0.0, 1.0) for z in (0.0, 1.0)])
-    t = np.array([0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4,
-                  1, 5, 7, 1, 7, 3], dtype=np.uint32).reshape(-1, 3)  # fmt: skip
-    with isolate_native_output("wildmeshing"):
-        tet = wm.Tetrahedralizer(stop_quality=8, max_its=20, epsilon=0.01, edge_length_r=0.5, coarsen=True)
-        tet.set_log_level(6)
-        tet.set_mesh(c, t)
-        tet.tetrahedralize()
-        points, tets, _ = tet.get_tet_mesh(correct_surface_orientation=True, manifold_surface=True)
-    out, err = capfd.readouterr()
-    assert out == "" and err == ""
-    assert list(workdir.iterdir()) == []  # no __tracked_surface.stl
-    assert np.asarray(points).shape[0] > 0 and np.asarray(tets).shape[1] == 4

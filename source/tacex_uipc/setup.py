@@ -30,7 +30,7 @@ INSTALL_REQUIRES = [
     # NOTE: Add dependencies
     # "cmake>=3.26",
     # "pybind11"
-    "wildmeshing>=0.4.1",
+    "pytetwild[all]>=0.3.0,<0.4",  # tet meshing, same requirement as Isaac Lab
     "trimesh",
 ]
 
@@ -76,6 +76,8 @@ class CMakeBuild(build_ext):
             "-DCMAKE_COLOR_DIAGNOSTICS=1",
             "-DUIPC_BUILD_PYBIND=" + self.DUIPC_BUILD_PYBIND,  # per default = 1, i.e. true
             "-DUIPC_DEV_MODE=1",
+            # build and install pyuipc for the Python which runs this installation, not the first one on the PATH
+            "-DUIPC_PYTHON_EXECUTABLE_PATH=" + sys.executable,
             "-DUIPC_BUILD_GUI=0",
         ]
         if self.DCMAKE_CUDA_ARCHITECTURES is not None:  # None means "use native cuda architecture"
@@ -95,7 +97,8 @@ class CMakeBuild(build_ext):
 
         env = os.environ.copy()
         env["CXXFLAGS"] = '{} -DVERSION_INFO=\\"{}\\"'.format(env.get("CXXFLAGS", ""), self.distribution.get_version())
-        self.build_dir = "build/"  # where the compiled files are placed
+        # where the compiled files are placed, one folder per Python version since the CMake cache is tied to it
+        self.build_dir = f"build/cp{sys.version_info.major}{sys.version_info.minor}/"
         if not os.path.exists(self.build_dir):
             os.makedirs(self.build_dir)
         subprocess.check_call(["cmake", ext.sourcedir] + cmake_args, cwd=self.build_dir, env=env)

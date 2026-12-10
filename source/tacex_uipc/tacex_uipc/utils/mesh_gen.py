@@ -8,11 +8,9 @@ import omni.usd
 import numpy as np
 import random
 
-import wildmeshing as wm
-
 from isaaclab.utils import configclass
 
-from .native_output import isolate_native_output
+from .ftetwild_tet_mesh import ftetwild_tet_mesh
 from .tri_mesh_cleanup import TriMeshCleanupCfg, clean_tri_mesh
 from .voxel_tet_mesh import voxel_tet_mesh
 from .create_surf_triangle_vis_material import (
@@ -49,6 +47,9 @@ class TetMeshCfg:
 
     Smaller envelope preserves features better.
     Large Envelope + large edge_length = tetmesh with low res
+
+    Note: fTetWild can crash (segfault) if ``edge_length_r`` is small compared to the default envelope, e.g. for boxes
+    with ``edge_length_r=1/40``. A smaller envelope like ``epsilon_r=0.001`` avoids this.
     """
 
     edge_length_r: float = 0.05
@@ -69,12 +70,12 @@ class TetMeshCfg:
     """
     Log level, ranges from 0 to 6  (0 = most verbose, 6 = off).
 
-    Note: wildmeshing prints to the console and writes ``__tracked_surface.stl`` regardless of the log level. Both are
-    isolated by :class:`MeshGenerator` (temporary working directory, console output redirected to a log).
+    Note: fTetWild writes ``__tracked_surface.stl`` regardless of the log level. It runs in a temporary working directory
+    with its console output redirected to a log.
     """
 
     log_dir: str | None = None
-    """Directory to keep the wildmeshing console output (``wildmeshing_<timestamp>.log``). ``None`` discards it."""
+    """Directory to keep the fTetWild console output (``ftetwild_<timestamp>.log``). ``None`` discards it."""
 
     cleanup: TriMeshCleanupCfg | None = TriMeshCleanupCfg()
     """Cleanup of the input triangle mesh (vertex welding etc.) before tetrahedralization. ``None`` disables it."""
@@ -180,10 +181,9 @@ class MeshGenerator:
         self.cleanup_cfg: TriMeshCleanupCfg | None = cleanup
 
         if isinstance(config, VoxelTetMeshCfg):
-            # voxel based meshing, no fTetWild tetrahedralizer needed
+            # voxel based meshing instead of fTetWild
             self.voxel_cfg = config
             self.cfg = config.to_dict()
-            self.tetrahedralizer = None
             return
         if config is None:
             config = TetMeshCfg().to_dict()
@@ -191,49 +191,6 @@ class MeshGenerator:
         elif type(config) is TetMeshCfg:
             config = config.to_dict()
         self.cfg = config
-
-        # tetgen = pymesh.tetgen()
-        # tetgen.points = mesh.vertices # Input points.
-        # tetgen.triangles = mesh.faces # Input triangles
-
-        # # set tetgen settings
-        # for k, v in config.items():
-        #     try:
-        #         getattr(tetgen, k)
-        #     except AttributeError:
-        #         raise ValueError("invalid option for tet generation: %s" % k)
-        #     else:
-        #         if v is not None:
-        #             setattr(tetgen, k, v)
-
-        # tetgen.run() # Execute tetgen
-        # mesh = tetgen.mesh # Extract output tetrahedral mesh.
-        # print("tet mesh information ")
-        # print(mesh.num_vertices, mesh.num_faces, mesh.num_voxels)
-        # tet_points = mesh.vertices
-        # tet_indices = mesh.voxels
-
-        # use Wildmeshing
-        # reference: https://github.com/wildmeshing/wildmeshing-python/blob/master/wildmeshing/runners.py
-        with isolate_native_output("wildmeshing", log_dir=self.cfg.get("log_dir")):
-            self._create_tetrahedralizer()
-
-    def _create_tetrahedralizer(self):
-        """Creates the fTetWild tetrahedralizer (prints to the console -> call inside `isolate_native_output`)."""
-        self.tetrahedralizer = wm.Tetrahedralizer(
-            stop_quality=self.cfg["stop_quality"],  # Specify max AMIPS energy for stopping mesh optimization"
-            max_its=self.cfg["max_its"],  # Max number of mesh optimization iterations
-            epsilon=self.cfg[
-                "epsilon_r"
-            ],  # relative envelope epsilon_r. Absolute epsilon = epsilon_r * diagonal_of_bbox
-            edge_length_r=self.cfg[
-                "edge_length_r"
-            ],  # Relative target edge length l_r. Absolute l = l_r * diagonal_of_bbox
-            skip_simplify=self.cfg["skip_simplify"],
-            coarsen=self.cfg["coarsen"],
-        )
-        # Log level (0 = most verbose, 6 = off). Does not silence all output / debug files, see TetMeshCfg.log_level
-        self.tetrahedralizer.set_log_level(self.cfg["log_level"])
 
     # def fix_mesh(self, mesh, detail="normal"):
     #     """
@@ -286,7 +243,7 @@ class MeshGenerator:
     def generate_tet_mesh_for_prim(self, prim: UsdGeom.Mesh):
         """Generates a Tetrahedra mesh for the given gmesh.
 
-        With wildmeshing its not guaranteed that the output tet mesh matches the input triangle mesh perfectly.
+        With fTetWild its not guaranteed that the output tet mesh matches the input triangle mesh perfectly.
 
         Args:
             prim: The gmesh which should be converted into a tet mesh.
@@ -362,23 +319,10 @@ class MeshGenerator:
         # #     draw.draw_lines([tri_points[0]]*2, tri_points[1:], [(255,255,255,0.5)]*2, [10]*2) # draw from point 0 to every other point (3 times 0, cause line from 0 to the other 3 points)
         # #     draw.draw_lines([tri_points[1]], [tri_points[2]], [(255,255,255,0.5)], [10])
 
-        # wildmeshing prints regardless of its log level and writes `__tracked_surface.stl` into the working directory
-        # (in get_tet_mesh) -> run it in a temporary working directory with the console output redirected
-        with isolate_native_output("wildmeshing", log_dir=self.cfg.get("log_dir")):
-            self.tetrahedralizer.set_mesh(points, triangles)
-            self.tetrahedralizer.tetrahedralize()
-            tet_points, tet_indices, _ = self.tetrahedralizer.get_tet_mesh(
-                correct_surface_orientation=True,
-                manifold_surface=True,
-                use_input_for_wn=False,
-            )
-            # surface
-            surf_points, surf_indices = self.tetrahedralizer.get_tracked_surfaces()
-        tet_indices = np.array(tet_indices).flatten().tolist()
-
-        surf_points = surf_points[0]  # surf_points is a list -> in case object consists of multiple surfaces
-        surf_indices = np.array(surf_indices).flatten().tolist()
-        return tet_points, tet_indices, surf_points, surf_indices
+        # `cleanup` is applied above, all other options are parameters of the tet meshing
+        params = {k: v for k, v in self.cfg.items() if k != "cleanup"}
+        tet_points, tet_indices, surf_points, surf_indices = ftetwild_tet_mesh(points, triangles, **params)
+        return tet_points, tet_indices.reshape(-1).tolist(), surf_points, surf_indices.reshape(-1).tolist()
 
     @staticmethod
     def update_usd_mesh(gprim: UsdGeom.Mesh, surf_points, triangles: list[int]):

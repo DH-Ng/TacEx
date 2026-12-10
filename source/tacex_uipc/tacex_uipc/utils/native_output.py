@@ -1,6 +1,6 @@
 """Isolation of native (C/C++) libraries that write to the console and the working directory.
 
-Some native libraries (e.g. wildmeshing/fTetWild) print to stdout/stderr regardless of their log level and write debug
+Some native libraries (e.g. fTetWild) print to stdout/stderr regardless of their log level and write debug
 files (``__tracked_surface.stl``) into the current working directory. Python-level redirection
 (``contextlib.redirect_stdout``) does not catch native output, so file descriptors 1/2 are redirected instead.
 
