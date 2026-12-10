@@ -1,36 +1,12 @@
 from __future__ import annotations
 
-import datetime
-import json
-import numpy as np
-import psutil
-import time
 import torch
-import traceback
-from pathlib import Path
 
-import carb
-import pynvml
-
-import isaaclab.sim as sim_utils
-from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObject, RigidObjectCfg
-from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg, ViewerCfg
-from isaaclab.envs.ui import BaseEnvWindow
-from isaaclab.markers.config import FRAME_MARKER_CFG
-from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
-from isaaclab.sim import PhysxCfg, SimulationCfg
-from isaaclab.sim.schemas.schemas_cfg import RigidBodyPropertiesCfg
-from isaaclab.utils import configclass
+from isaaclab.assets import RigidObject
+from isaaclab.envs import DirectRLEnv
 from isaaclab.utils.math import sample_uniform
 
 from tacex import GelSightSensor, TacExRobot
-
-from tacex_assets import TACEX_ASSETS_DATA_DIR
-from tacex_assets.robots.franka.franka_gsmini_single_rigid import (
-    FRANKA_PANDA_ARM_SINGLE_GSMINI_HIGH_PD_RIGID_CFG,
-)
-from tacex_assets.sensors.gelsight_mini.gsmini_taxim import GELSIGHT_MINI_TAXIM_CFG
 
 from .ball_roll_base_env_cfg import BallRollingEnvCfg
 
@@ -39,10 +15,18 @@ class BallRollingEnv(DirectRLEnv):
     cfg: BallRollingEnvCfg
 
     def __init__(self, cfg: BallRollingEnvCfg, render_mode: str | None = None, **kwargs):
+        # the run scripts swap these out in the env cfg, the scene creates them
+        cfg.scene.robot = cfg.robot
+        cfg.scene.ball = cfg.ball
+        cfg.scene.gsmini = cfg.gsmini
         super().__init__(cfg, render_mode, **kwargs)
 
-        # ee orientation should always be (0,1,0,0)
-        self._ee_target_quat = torch.tensor([0, 1, 0, 0], device=self.device, dtype=torch.float32).repeat(
+        self._robot: TacExRobot = self.scene["robot"]
+        self.object: RigidObject = self.scene["ball"]
+        self.gsmini: GelSightSensor = self.scene["gsmini"]
+
+        # ee orientation should always be (1,0,0,0), i.e. (x,y,z,w)
+        self._ee_target_quat = torch.tensor([1, 0, 0, 0], device=self.device, dtype=torch.float32).repeat(
             self.num_envs, 1
         )
         self._ee_target_pos = torch.zeros((self.num_envs, 3), device=self.device)
@@ -87,85 +71,11 @@ class BallRollingEnv(DirectRLEnv):
         # add handle for debug visualization (this is set to a valid handle inside set_debug_vis)
         self.set_debug_vis(self.cfg.debug_vis)
 
-    def _setup_scene(self):
-        self._robot = TacExRobot(self.cfg.robot)
-        self.scene.articulations["robot"] = self._robot
-
-        self.object = RigidObject(self.cfg.ball)
-        self.scene.rigid_objects["object"] = self.object
-
-        # clone, filter, and replicate
-        self.scene.clone_environments(copy_from_source=False)
-
-        marker_cfg = FRAME_MARKER_CFG.copy()
-        marker_cfg.markers["frame"].scale = (0.01, 0.01, 0.01)
-        marker_cfg.prim_path = "/Visuals/FrameTransformer"
-        ee_frame_cfg = FrameTransformerCfg(
-            prim_path="/World/envs/env_.*/Robot/panda_link0",
-            debug_vis=False,
-            visualizer_cfg=marker_cfg,
-            target_frames=[
-                FrameTransformerCfg.FrameCfg(
-                    prim_path="/World/envs/env_.*/Robot/TCP",
-                    name="end_effector",
-                ),
-            ],
-        )
-
-        # sensors
-        self._ee_frame = FrameTransformer(ee_frame_cfg)
-        self.scene.sensors["ee_frame"] = self._ee_frame
-
-        self.gsmini = GelSightSensor(self.cfg.gsmini)
-        self.scene.sensors["gsmini"] = self.gsmini
-
-        # Ground-plane
-        ground = AssetBaseCfg(
-            prim_path="/World/defaultGroundPlane",
-            init_state=AssetBaseCfg.InitialStateCfg(pos=(0, 0, 0)),
-            spawn=sim_utils.GroundPlaneCfg(
-                physics_material=sim_utils.RigidBodyMaterialCfg(
-                    friction_combine_mode="multiply",
-                    restitution_combine_mode="multiply",
-                    static_friction=1.0,
-                    dynamic_friction=1.0,
-                    restitution=0.0,
-                ),
-            ),
-        )
-        ground.spawn.func(
-            ground.prim_path, ground.spawn, translation=ground.init_state.pos, orientation=ground.init_state.rot
-        )
-
-        # plate
-        plate = RigidObjectCfg(
-            prim_path="/World/envs/env_.*/plate",
-            init_state=RigidObjectCfg.InitialStateCfg(pos=(0.5, 0, 0)),
-            spawn=sim_utils.UsdFileCfg(
-                usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/plate.usd",
-                rigid_props=RigidBodyPropertiesCfg(
-                    solver_position_iteration_count=16,
-                    solver_velocity_iteration_count=1,
-                    max_angular_velocity=1000.0,
-                    max_linear_velocity=1000.0,
-                    max_depenetration_velocity=5.0,
-                    kinematic_enabled=True,
-                ),
-            ),
-        )
-        plate.spawn.func(
-            plate.prim_path, plate.spawn, translation=plate.init_state.pos, orientation=ground.init_state.rot
-        )
-
-        # add lights
-        light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
-        light_cfg.func("/World/Light", light_cfg)
-
     # MARK: pre-physics step calls
 
     def _pre_physics_step(self, actions: torch.Tensor):
         # update movement pattern according to the ball position
-        ball_pos = self.object.data.root_link_pos_w - self.scene.env_origins
+        ball_pos = self.object.data.root_link_pos_w.torch - self.scene.env_origins
         # change goal
         if self.step_count % self.num_step_goal_change == 0:
             self.current_goal_idx = (self.current_goal_idx + 1) % len(self.pattern_offsets)
@@ -180,7 +90,7 @@ class BallRollingEnv(DirectRLEnv):
         if self.current_goal_idx == 3 or self.current_goal_idx == 4:
             joint_pos_des = self._robot.compute_ik_joint_targets()
             joint_pos_des[:, 6] = -joint_pos_des[:, 6]  # joint with id 6 = hand
-            self._robot.set_joint_position_target(joint_pos_des, joint_ids=self._robot.ik_joint_ids)
+            self._robot.set_joint_position_target_index(target=joint_pos_des, joint_ids=self._robot.ik_joint_ids)
 
         self.step_count += 1
 
@@ -197,18 +107,18 @@ class BallRollingEnv(DirectRLEnv):
     def _reset_idx(self, env_ids: torch.Tensor | None):
         super()._reset_idx(env_ids)
 
-        obj_pos = self.object.data.default_root_state[env_ids]
-        obj_pos[:, :3] += self.scene.env_origins[env_ids]
-        self.object.write_root_state_to_sim(obj_pos, env_ids=env_ids)
+        obj_pose = self.object.data.default_root_pose.torch[env_ids].clone()
+        obj_pose[:, :3] += self.scene.env_origins[env_ids]
+        self.object.write_root_pose_to_sim_index(root_pose=obj_pose, env_ids=env_ids)
+        self.object.write_root_velocity_to_sim_index(
+            root_velocity=self.object.data.default_root_vel.torch[env_ids].clone(), env_ids=env_ids
+        )
 
         # reset robot state
-        joint_pos = self._robot.data.default_joint_pos[env_ids]
-        joint_vel = torch.zeros_like(joint_pos)
-        self._robot.set_joint_position_target(joint_pos, env_ids=env_ids)
-        self._robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
-
-        # reset actions
-        self.actions[env_ids] = 0.0
+        joint_pos = self._robot.data.default_joint_pos.torch[env_ids].clone()
+        self._robot.set_joint_position_target_index(target=joint_pos, env_ids=env_ids)
+        self._robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
+        self._robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(joint_pos), env_ids=env_ids)
 
         # reset goal
         self.current_goal_idx = 0

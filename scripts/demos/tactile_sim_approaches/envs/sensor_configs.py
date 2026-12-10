@@ -1,54 +1,16 @@
-from dataclasses import MISSING
-import datetime
-import json
-import numpy as np
-import psutil
-import time
-import torch
-import traceback
-from pathlib import Path
-
-import carb
-import pynvml
-
-import isaaclab.sim as sim_utils
-import isaaclab.utils.math as math_utils
-from isaaclab.assets import Articulation, ArticulationCfg, AssetBaseCfg, RigidObject, RigidObjectCfg
-from isaaclab.controllers.differential_ik import DifferentialIKController
-from isaaclab.controllers.differential_ik_cfg import DifferentialIKControllerCfg
-from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg, ViewerCfg
-from isaaclab.envs.ui import BaseEnvWindow
 from isaaclab.markers.config import FRAME_MARKER_CFG
-from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
-from isaaclab.sim import PhysxCfg, SimulationCfg
-from isaaclab.sim.schemas.schemas_cfg import RigidBodyPropertiesCfg
-from isaaclab.utils import configclass
-from isaaclab.utils.math import sample_uniform
-
-from tacex import GelSightSensor
-
-from tacex_assets import TACEX_ASSETS_DATA_DIR
-from tacex_assets import TACEX_SENSORS_DATA_DIR
-
-from tacex_assets.robots.franka.franka_gsmini_single_rigid import (
-    FRANKA_PANDA_ARM_SINGLE_GSMINI_HIGH_PD_RIGID_CFG,
-)
-from tacex_assets.sensors.gelsight_mini import (
-    GELSIGHT_MINI_TAXIM_CFG,
-    GELSIGHT_MINI_TAXIM_FOTS_CFG,
-    GELSIGHT_MINI_TAXIM_FEM_CFG,
-)
+from isaaclab.sensors import FrameTransformerCfg, OffsetCfg
 
 from tacex.simulation_approaches.fots import FOTSMarkerSimulatorCfg
 from tacex.simulation_approaches.gpu_taxim import TaximSimulatorCfg
-from tacex.simulation_approaches.fem_based import ManiSkillSimulatorCfg
 from tacex.simulation_approaches.tacsl import TacSLForceFieldCfg
 
+from tacex_assets import TACEX_SENSORS_DATA_DIR
+from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG, GELSIGHT_MINI_TAXIM_FOTS_CFG
 from tacex_assets.sensors.gelsight_mini.gsmini_tacsl import GELSIGHT_MINI_TACSL_CFG, GELSIGHT_MINI_TACSL_SIM_CFG
 
 TAXIM_CFG = GELSIGHT_MINI_TAXIM_CFG.replace(
-    prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
+    prim_path="{ENV_REGEX_NS}/Robot/gelsight_mini_case",
     sensor_camera_cfg=GELSIGHT_MINI_TAXIM_CFG.SensorCameraCfg(
         prim_name="Camera",
         update_period=0,
@@ -72,7 +34,7 @@ TAXIM_CFG = GELSIGHT_MINI_TAXIM_CFG.replace(
 )
 
 TAXIM_FOTS_CFG = GELSIGHT_MINI_TAXIM_FOTS_CFG.replace(
-    prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
+    prim_path="{ENV_REGEX_NS}/Robot/gelsight_mini_case",
     sensor_camera_cfg=GELSIGHT_MINI_TAXIM_FOTS_CFG.SensorCameraCfg(
         prim_name="Camera",
         update_period=0,
@@ -120,41 +82,6 @@ TAXIM_FOTS_CFG = GELSIGHT_MINI_TAXIM_FOTS_CFG.replace(
     data_types=["marker_motion", "tactile_rgb"],
 )
 
-TAXIM_FEM_CFG = GELSIGHT_MINI_TAXIM_FEM_CFG.replace(
-    prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
-    gelpad_prim_path="/World/envs/env_.*/Robot/gelsight_mini_gelpad",
-    sensor_camera_cfg=GELSIGHT_MINI_TAXIM_FEM_CFG.SensorCameraCfg(
-        prim_name="Camera",
-        update_period=0,
-        resolution=(32, 24),
-        data_types=["depth"],
-        clipping_range_m=(0.024, 0.029),
-    ),
-    update_period=0.01,
-    optical_sim_cfg=TaximSimulatorCfg(
-        calib_folder_path=f"{TACEX_SENSORS_DATA_DIR}/GelSight_Mini/calibs/taxim/640x480",
-        gelpad_height=GELSIGHT_MINI_TAXIM_FEM_CFG.gelpad_dimensions.height,
-        gelpad_to_camera_min_distance=0.024,
-        with_shadow=False,
-        tactile_img_res=(320, 240),
-        device="cuda",
-    ),
-    marker_motion_sim_cfg=ManiSkillSimulatorCfg(
-        marker_interval_range=(2.0625, 2.0625),
-        marker_rotation_range=0.0,
-        marker_translation_range=(0.0, 0.0),
-        marker_pos_shift_range=(0.0, 0.0),
-        marker_random_noise=0.0,
-        marker_lose_tracking_probability=0.0,
-        normalize=False,
-        marker_flow_size=128,
-        tactile_img_res=(320, 240),
-    ),
-    compute_indentation_depth_class="optical_sim",
-    device="cuda",
-    data_types=["tactile_rgb", "marker_motion"],
-)
-
 # TacSL: optical (Taxim-style rendering of the height map) + force field (SDF penalty forces on the gelpad)
 # The ball needs an SDF collision mesh for the force field, see envs/ball_roll_tacsl_env.py.
 TACSL_SIM_CFG = GELSIGHT_MINI_TACSL_SIM_CFG.replace(
@@ -168,7 +95,7 @@ TACSL_SIM_CFG = GELSIGHT_MINI_TACSL_SIM_CFG.replace(
 )
 
 TACSL_CFG = GELSIGHT_MINI_TACSL_CFG.replace(
-    prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
+    prim_path="{ENV_REGEX_NS}/Robot/gelsight_mini_case",
     sensor_camera_cfg=GELSIGHT_MINI_TACSL_CFG.SensorCameraCfg(
         prim_name="Camera",
         update_period=0,

@@ -36,9 +36,8 @@ simulation_app = app_launcher.app
 import traceback
 
 import carb
-
 from envs.ball_roll_uipc_carrier_env import BallRollingUIPCCarrierEnv, BallRollingUIPCCarrierEnvCfg
-from envs.sensor_configs import TAXIM_FEM_CFG
+from envs.sensor_configs_fem import TAXIM_FEM_CFG
 from envs.utils import run_simulator
 
 

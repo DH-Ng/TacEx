@@ -1,15 +1,19 @@
 from __future__ import annotations
 
-import argparse
+from isaaclab_physx.physics import PhysxCfg
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
 from isaaclab.envs import DirectRLEnvCfg, ViewerCfg
 from isaaclab.envs.ui import BaseEnvWindow
+from isaaclab.markers.config import FRAME_MARKER_CFG
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sim import PhysxCfg, SimulationCfg
+from isaaclab.sensors import FrameTransformerCfg
+from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
+
 from tacex import TacExRobotCfg
+
 from tacex_assets import TACEX_ASSETS_DATA_DIR
 from tacex_assets.robots.franka.franka_gsmini_single_rigid import (
     FRANKA_PANDA_ARM_SINGLE_GSMINI_HIGH_PD_RIGID_CFG,
@@ -37,6 +41,57 @@ class CustomEnvWindow(BaseEnvWindow):
                     self._create_debug_vis_ui_element("targets", self.env)
 
 
+_EE_MARKER_CFG = FRAME_MARKER_CFG.copy()
+_EE_MARKER_CFG.markers["frame"].scale = (0.01, 0.01, 0.01)
+_EE_MARKER_CFG.prim_path = "/Visuals/FrameTransformer"
+
+
+@configclass
+class BallRollingSceneCfg(InteractiveSceneCfg):
+    """Everything which is the same for all sensor approaches. The env adds the robot, ball and sensor of its cfg."""
+
+    ground = AssetBaseCfg(
+        prim_path="/World/defaultGroundPlane",
+        spawn=sim_utils.GroundPlaneCfg(
+            physics_material=sim_utils.RigidBodyMaterialCfg(
+                friction_combine_mode="multiply",
+                restitution_combine_mode="multiply",
+                static_friction=1.0,
+                dynamic_friction=1.0,
+                restitution=0.0,
+            ),
+        ),
+    )
+
+    light = AssetBaseCfg(
+        prim_path="/World/light",
+        spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=2000.0),
+    )
+
+    plate = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/plate",
+        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.5, 0.0, 0.0)),
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/plate.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                solver_position_iteration_count=16,
+                solver_velocity_iteration_count=1,
+                max_angular_velocity=1000.0,
+                max_linear_velocity=1000.0,
+                max_depenetration_velocity=5.0,
+                kinematic_enabled=True,
+            ),
+        ),
+    )
+
+    ee_frame = FrameTransformerCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/panda_link0",
+        debug_vis=False,
+        visualizer_cfg=_EE_MARKER_CFG,
+        target_frames=[FrameTransformerCfg.FrameCfg(prim_path="{ENV_REGEX_NS}/Robot/TCP", name="end_effector")],
+    )
+
+
 @configclass
 class BallRollingEnvCfg(DirectRLEnvCfg):
     # viewer settings
@@ -57,7 +112,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
         dt=1 / 60.0,
         render_interval=decimation,
         # device="cpu",
-        physx=PhysxCfg(enable_ccd=True),
+        physics=PhysxCfg(enable_ccd=True),
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
             restitution_combine_mode="multiply",
@@ -67,32 +122,15 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
         ),
     )
 
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(
+    scene: BallRollingSceneCfg = BallRollingSceneCfg(
         num_envs=20,
         env_spacing=1.5,
         replicate_physics=True,
         lazy_sensor_update=True,  # only update sensors when they are accessed
     )
 
-    ground = AssetBaseCfg(
-        prim_path="/World/defaultGroundPlane",
-        init_state=AssetBaseCfg.InitialStateCfg(pos=[0, 0, 0]),  # pos=[0, 0, -1.05]
-        spawn=sim_utils.GroundPlaneCfg(),
-    )
-
-    light = AssetBaseCfg(
-        prim_path="/World/light",
-        spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=3000.0),
-    )
-
-    plate = AssetBaseCfg(
-        prim_path="/World/envs/env_.*/plate",
-        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.5, 0, 0)),
-        spawn=sim_utils.UsdFileCfg(usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/plate.usd"),
-    )
-
     ball = RigidObjectCfg(
-        prim_path="/World/envs/env_.*/ball",
+        prim_path="{ENV_REGEX_NS}/ball",
         init_state=RigidObjectCfg.InitialStateCfg(pos=(0.5, 0.0, 0.015)),
         spawn=sim_utils.UsdFileCfg(
             usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/ball_wood.usd",
@@ -111,7 +149,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
 
     robot: TacExRobotCfg = TacExRobotCfg.from_articulation_cfg(
         FRANKA_PANDA_ARM_SINGLE_GSMINI_HIGH_PD_RIGID_CFG,
-        prim_path="/World/envs/env_.*/Robot",
+        prim_path="{ENV_REGEX_NS}/Robot",
         init_state=ArticulationCfg.InitialStateCfg(
             joint_pos={
                 "panda_joint1": 0.0,
@@ -126,7 +164,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
     )
 
     gsmini = GELSIGHT_MINI_TAXIM_CFG.replace(
-        prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
+        prim_path="{ENV_REGEX_NS}/Robot/gelsight_mini_case",
     )
 
     ball_radius = 0.005

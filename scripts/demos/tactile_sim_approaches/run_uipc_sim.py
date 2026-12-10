@@ -26,21 +26,12 @@ args_cli.enable_cameras = True
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
-import datetime
-import json
-import time
 import traceback
-from pathlib import Path
 
 import carb
-import numpy as np
-import psutil
-import pynvml
-import torch
-
 from envs.ball_roll_uipc_env import BallRollingUIPCEnv
 from envs.ball_roll_uipc_env_cfg import BallRollingUIPCEnvCfg
-from envs.sensor_configs import TAXIM_FEM_CFG
+from envs.sensor_configs_fem import TAXIM_FEM_CFG
 from envs.utils import run_simulator
 
 
