@@ -219,7 +219,8 @@ class PegInsert(FactoryTask):
             usd_path=fixed_asset_cfg.usd_path,
         ),
         mesh_cfg=fixed_asset_cfg.mesh_cfg,
-        constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),
+        # kinematic like in the PhysX factory env: the hole stays where it is placed (no falling, cheaper)
+        constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(kinematic=True),
         init_state=UipcRigidObjectCfg.InitialStateCfg(
             pos=(0.6, 0.0, 0.05), rot=(1.0, 0.0, 0.0, 0.0)
         ),
@@ -258,6 +259,7 @@ class PegInsert(FactoryTask):
             usd_path=held_asset_cfg.usd_path,
         ),
         mesh_cfg=held_asset_cfg.mesh_cfg,
+        mass=held_asset_cfg.mass,  # density from the mesh volume
         constitution_cfg=UipcRigidObjectCfg.AffineBodyConstitutionCfg(),
         init_state=UipcRigidObjectCfg.InitialStateCfg(
             pos=(0.0, 0.4, 0.1), rot=(1.0, 0.0, 0.0, 0.0)

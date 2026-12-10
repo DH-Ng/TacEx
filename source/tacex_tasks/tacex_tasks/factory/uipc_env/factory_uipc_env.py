@@ -19,7 +19,8 @@ from isaaclab.sim.spawners.materials import spawn_rigid_body_material
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.math import axis_angle_from_quat
 
-from tacex_uipc import UipcRLEnv, UipcDeformableObject, UipcRigidObject
+from tacex import TacExUipcRobot
+from tacex_uipc import UipcRLEnv, UipcRigidObject
 
 from .. import factory_control, factory_utils
 from .factory_uipc_env_cfg import FactoryUipcEnvCfg
@@ -146,7 +147,10 @@ class FactoryUipcEnv(UipcRLEnv):
             orientation=(0.70711, 0.0, 0.0, 0.70711),
         )
 
-        self._robot = Articulation(self.cfg.robot)
+        # creates the uipc gelpads, attaches and couples them (see `FactoryUipcEnvCfg.robot`)
+        self._robot = TacExUipcRobot(self.cfg.robot)
+        self._uipc_gelpad_left = self._robot.uipc_objects["gelpad_left"]
+        self._uipc_gelpad_right = self._robot.uipc_objects["gelpad_right"]
         self._fixed_asset = UipcRigidObject(self.cfg_task.fixed_asset)
         self._held_asset = UipcRigidObject(self.cfg_task.held_asset)
         # if self.cfg_task.name == "gear_mesh":
@@ -163,25 +167,7 @@ class FactoryUipcEnv(UipcRLEnv):
         #     self.scene.articulations["large_gear"] = self._large_gear_asset
         self.scene.uipc_objects["fixed_asset"] = self._fixed_asset
         self.scene.uipc_objects["held_asset"] = self._held_asset
-
-        # gelpads simulated via uipc
-        self._uipc_gelpad_left = UipcDeformableObject(
-            self.cfg.gelpad_left_cfg
-        )
-        # set rigid object for attachment-constraint
-        self._uipc_gelpad_left.constraint.isaaclab_rigid_object = (
-            self.scene.articulations["robot"]
-        )
-        self.scene.uipc_objects["uipc_gelpad_left"] = self._uipc_gelpad_left
-
-        self._uipc_gelpad_right = UipcDeformableObject(
-            self.cfg.gelpad_right_cfg
-        )
-        # set rigid object for attachment-constraint
-        self._uipc_gelpad_right.constraint.isaaclab_rigid_object = (
-            self.scene.articulations["robot"]
-        )
-        self.scene.uipc_objects["uipc_gelpad_right"] = self._uipc_gelpad_right
+        # the gelpads of the robot are registered in the scene by the env (`register_articulation_uipc_objects`)
 
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
@@ -719,10 +705,7 @@ class FactoryUipcEnv(UipcRLEnv):
             # Update dof state.
             self._robot.write_joint_state_to_sim(self.joint_pos, self.joint_vel)
             self._robot.set_joint_position_target(self.ctrl_target_joint_pos)
-
-            # move the gelpads along with the teleported robot, before uipc is stepped
-            self._uipc_gelpad_left.write_default_state_to_sim()
-            self._uipc_gelpad_right.write_default_state_to_sim()
+            # (the robot teleports its gelpads along and resets their coupling)
 
             # Simulate and update tensors.
             self.step_sim_no_action()
@@ -782,21 +765,34 @@ class FactoryUipcEnv(UipcRLEnv):
 
         return held_asset_relative_pos, held_asset_relative_quat
 
-    def _support_held_asset(self):
-        """Cancels the UIPC gravity of the held asset for the next step, while the gripper is not closed yet.
+    def _fit_between_gelpads(self, held_pos_w: torch.Tensor, margin: float = 0.0003) -> torch.Tensor:
+        """Shifts the held asset along the closing axis of the gripper, so that it does not intersect the gelpads.
 
-        PhysX gravity is disabled during the reset, but the UIPC gravity cannot be changed at runtime. An upward
-        velocity of `g * dt` compensates it without teleporting the asset, so contacts still move it.
+        The TCP is not centered between the gelpads, and the open gripper leaves only a few mm of clearance: an asset
+        placed into a gelpad is ejected by UIPC (or breaks the solver). The in-hand position noise along the closing
+        axis is clamped to the clearance, the other directions are kept. Uses the first environment (UIPC objects are
+        single instance) and the asset diameter.
         """
-        velocity = torch.zeros((self.num_envs, 6), device=self.device)
-        velocity[:, :3] = -torch.tensor(self.cfg.uipc_sim.gravity, device=self.device) * self.cfg.uipc_sim.dt
-        self._held_asset.write_root_velocity_to_sim(velocity)
+        left = self._uipc_gelpad_left._sim_nodal_positions_w()
+        right = self._uipc_gelpad_right._sim_nodal_positions_w()
+        axis = right.mean(axis=0) - left.mean(axis=0)
+        axis /= np.linalg.norm(axis)
+        radius = self.cfg_task.held_asset_cfg.diameter / 2.0
+        low = (left @ axis).max() + radius + margin
+        high = (right @ axis).min() - radius - margin
+        if low > high:  # too narrow: center it
+            low = high = 0.5 * (low + high)
+        axis_t = torch.tensor(axis, dtype=held_pos_w.dtype, device=held_pos_w.device)
+        pos_on_axis = held_pos_w @ axis_t
+        shift = pos_on_axis.clamp(low, high) - pos_on_axis
+        return held_pos_w + shift[:, None] * axis_t
 
     def _compute_grasp_joint_pos(self) -> float:
         """Finger joint position at which the gelpads press `ctrl.grasp_indentation` deep into the held asset.
 
-        UIPC contact forces are not applied to the PhysX fingers, i.e. the held asset does not stop the gripper.
-        Closing it further than this crushes the gelpads and the held asset, which breaks the UIPC solver.
+        The finger drives are much stiffer than the gelpads, i.e. even with the two-way coupling the held asset does not
+        stop the gripper. Closing it further than this crushes the gelpads and the held asset, which breaks the UIPC
+        solver.
 
         Call it while the gelpads are undeformed. Uses the first environment (UIPC objects are single instance).
         """
@@ -826,10 +822,7 @@ class FactoryUipcEnv(UipcRLEnv):
         self._robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=env_ids)
         self._robot.reset()
         self._robot.set_joint_effort_target(joint_effort, env_ids=env_ids)
-
-        # move the gelpads along with the teleported robot, before uipc is stepped
-        self._uipc_gelpad_left.write_default_state_to_sim()
-        self._uipc_gelpad_right.write_default_state_to_sim()
+        # (the robot teleports its gelpads along and resets their coupling)
 
         self.step_sim_no_action()
 
@@ -850,6 +843,7 @@ class FactoryUipcEnv(UipcRLEnv):
         # Disable gravity.
         physics_sim_view = sim_utils.SimulationContext.instance().physics_sim_view
         physics_sim_view.set_gravity(carb.Float3(0.0, 0.0, 0.0))
+        self._held_asset.set_gravity_enabled(False)  # uipc gravity, as for PhysX
 
         # (1.) Randomize fixed asset pose.
         fixed_state = self._fixed_asset.data.default_root_state.clone()[env_ids]
@@ -1071,7 +1065,7 @@ class FactoryUipcEnv(UipcRLEnv):
         )
 
         held_state = self._held_asset.data.default_root_state.clone()
-        held_state[:, 0:3] = translated_held_asset_pos + self.scene.env_origins
+        held_state[:, 0:3] = self._fit_between_gelpads(translated_held_asset_pos + self.scene.env_origins)
         held_state[:, 3:7] = translated_held_asset_quat
         held_state[:, 7:] = 0.0
         self._held_asset.write_root_pose_to_sim(held_state[:, 0:7])
@@ -1088,7 +1082,6 @@ class FactoryUipcEnv(UipcRLEnv):
             reset_task_prop_gains, self.cfg.ctrl.reset_rot_deriv_scale
         )
 
-        self._support_held_asset()
         self.step_sim_no_action()
 
         self.gripper_grasp_pos = self._compute_grasp_joint_pos()
@@ -1097,7 +1090,6 @@ class FactoryUipcEnv(UipcRLEnv):
         while grasp_time < 0.25:
             self.ctrl_target_joint_pos[env_ids, 7:] = self.gripper_grasp_pos  # Close gripper.
             self.close_gripper_in_place()
-            self._support_held_asset()
             self.step_sim_no_action()
             grasp_time += self.sim.get_physics_dt()
 
@@ -1118,3 +1110,4 @@ class FactoryUipcEnv(UipcRLEnv):
         self.task_deriv_gains = factory_utils.get_deriv_gains(self.default_gains)
 
         physics_sim_view.set_gravity(carb.Float3(*self.cfg.sim.gravity))
+        self._held_asset.set_gravity_enabled(True)

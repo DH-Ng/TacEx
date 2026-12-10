@@ -12,8 +12,10 @@ from isaaclab.sim import PhysxCfg, SimulationCfg
 from isaaclab.sim.spawners.materials.physics_materials_cfg import RigidBodyMaterialCfg
 from isaaclab.utils import configclass
 
+from tacex import TacExUipcRobotCfg
 from tacex_assets import FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_UIPC_CFG
 from tacex_uipc import UipcSimCfg, UipcDeformableObjectCfg, UipcIsaacAttachmentsCfg
+from tacex_uipc.sim import UipcIsaacCouplingCfg
 
 from .factory_uipc_tasks_cfg import (
     ASSET_DIR,
@@ -145,6 +147,7 @@ class FactoryUipcEnvCfg(DirectRLEnvCfg):
             gpu_max_rigid_patch_count=2**23,
             gpu_collision_stack_size=2**28,
             gpu_max_num_partitions=1,  # Important for stable simulation.
+            enable_external_forces_every_iteration=True,  # needed for correct forces of the gelpad coupling
         ),
         physics_material=RigidBodyMaterialCfg(
             static_friction=1.0,
@@ -153,23 +156,27 @@ class FactoryUipcEnvCfg(DirectRLEnvCfg):
     )
 
     uipc_sim = UipcSimCfg(
-        # logger_level="Info"
-        ground_height=0.0025,
+        # logger_level="Info"+
+        gravity=(0.0, 0.0, 0.0),
+        # ground_height: set in __post_init__ (see `table_height`)
         contact=UipcSimCfg.Contact(
             d_hat=0.0001,
             enable_friction=True,
             default_friction_ratio=0.15,
             default_contact_resistance=100.0,
         ),
-        dt=0.005,
+        # dt: None = physics dt, which the two-way coupling of the gelpads needs
     )
 
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(
-        num_envs=128, env_spacing=2.0, clone_in_fabric=False
-    )
+    table_height: float = 0.0
+    """Height of the table top. The UIPC ground is placed there, or lower if the fixed asset can spawn lower
+    (see :meth:`__post_init__`)."""
 
-    # Use our Franka with GsMini Adapters
-    robot: ArticulationCfg = FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_UIPC_CFG.replace(
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=128, env_spacing=2.0, clone_in_fabric=False)
+
+    # Use our Franka with GsMini Adapters. The robot creates the UIPC gelpads (see `uipc_objects` below), teleports them
+    # along whenever its joint state is written and couples them two-way: the gelpad contact forces act on the fingers.
+    robot: TacExUipcRobotCfg = FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_UIPC_CFG.replace(
         prim_path="/World/envs/env_.*/Robot",
         init_state=ArticulationCfg.InitialStateCfg(
             joint_pos={
@@ -233,49 +240,43 @@ class FactoryUipcEnvCfg(DirectRLEnvCfg):
             solver_position_iteration_count=192,
             solver_velocity_iteration_count=1,
         ),
-        collision_props=sim_utils.CollisionPropertiesCfg(
-            contact_offset=0.005, rest_offset=0.0
-        ),
+        collision_props=sim_utils.CollisionPropertiesCfg(contact_offset=0.005, rest_offset=0.0),
     )
 
-    # gelpad_rigidbody_properties = sim_utils.RigidBodyPropertiesCfg(
-    #     disable_gravity=True,
-    #     max_depenetration_velocity=5.0,
-    #     linear_damping=0.0,
-    #     angular_damping=0.0,
-    #     max_linear_velocity=1000.0,
-    #     max_angular_velocity=3666.0,
-    #     enable_gyroscopic_forces=True,
-    #     solver_position_iteration_count=192,
-    #     solver_velocity_iteration_count=1,
-    #     max_contact_impulse=1e32,
-    # )
+    gelpad_stiffness_per_mass: float = 1.2e8
+    """Stiffness of the soft attachment of the gelpads to the sensor cases per vertex mass [1/s^2] (as in the coupling
+    demo). Much softer attachments give way under the grip force."""
 
-    gelpad_left_cfg = UipcDeformableObjectCfg(
-        prim_path="/World/envs/env_.*/Robot/gsmini_gelpad_left",
-        mesh_cfg=None,  # use precomputed mesh
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
-        constraint_cfg=UipcIsaacAttachmentsCfg(
-            constraint_strength_ratio=100.0,
-            body_name="gelsight_mini_case_left",
-            debug_vis=False,
-            compute_attachment_data=True,
-            isaaclab_rigid_body_prim_path="/World/envs/env_.*/Robot",
-        ),
-    )
+    coupling: UipcIsaacCouplingCfg | None = UipcIsaacCouplingCfg()
+    """Two-way coupling of the gelpads to the fingers. ``None``: one-way, the fingers do not feel the contacts."""
 
-    gelpad_right_cfg = UipcDeformableObjectCfg(
-        prim_path="/World/envs/env_.*/Robot/gsmini_gelpad_right",
-        mesh_cfg=None,  # use precomputed mesh
-        constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
-        constraint_cfg=UipcIsaacAttachmentsCfg(
-            constraint_strength_ratio=100.0,
-            body_name="gelsight_mini_case_right",
-            debug_vis=False,
-            compute_attachment_data=True,
-            isaaclab_rigid_body_prim_path="/World/envs/env_.*/Robot",
-        ),
-    )
+    def __post_init__(self):
+        # the ground must not be above any vertex at spawn: the fixed asset can spawn `fixed_asset_init_pos_noise` lower
+        # than its init pos, and its mesh reaches a few mm below its origin
+        ground = self.table_height
+        fixed_asset = getattr(self.task, "fixed_asset", None)
+        if fixed_asset is not None:
+            ground = min(ground, fixed_asset.init_state.pos[2] - self.task.fixed_asset_init_pos_noise[2] - 0.01)
+        self.uipc_sim.ground_height = ground
+
+        self.robot = TacExUipcRobotCfg.from_articulation_cfg(
+            self.robot,
+            uipc_objects={
+                f"gelpad_{side}": UipcDeformableObjectCfg(
+                    prim_path=f"gsmini_gelpad_{side}",  # relative to the robot
+                    mesh_cfg=None,  # use precomputed mesh
+                    constitution_cfg=UipcDeformableObjectCfg.StableNeoHookeanCfg(),
+                    constraint_cfg=UipcIsaacAttachmentsCfg(
+                        constraint_stiffness_per_mass=self.gelpad_stiffness_per_mass,
+                        body_name=f"gelsight_mini_case_{side}",
+                        debug_vis=False,
+                        compute_attachment_data=True,
+                    ),
+                )
+                for side in ("left", "right")
+            },
+            coupling=self.coupling,
+        )
 
 
 @configclass
