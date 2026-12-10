@@ -91,9 +91,6 @@ class TacExUipcRobot(TacExRobot):
     def write_joint_state_to_sim(self, *args, **kwargs):
         self._write_pose("write_joint_state_to_sim", *args, **kwargs)
 
-    def write_joint_position_to_sim(self, *args, **kwargs):
-        self._write_pose("write_joint_position_to_sim", *args, **kwargs)
-
     def write_root_state_to_sim(self, *args, **kwargs):
         self._write_pose("write_root_state_to_sim", *args, **kwargs)
 
@@ -103,14 +100,41 @@ class TacExUipcRobot(TacExRobot):
     def write_root_link_state_to_sim(self, *args, **kwargs):
         self._write_pose("write_root_link_state_to_sim", *args, **kwargs)
 
+    def write_joint_position_to_sim(self, *args, **kwargs):
+        self._write_pose("write_joint_position_to_sim", *args, **kwargs)
+
+    def write_joint_position_to_sim_index(self, *args, **kwargs):
+        self._write_pose("write_joint_position_to_sim_index", *args, **kwargs)
+
+    def write_joint_position_to_sim_mask(self, *args, **kwargs):
+        self._write_pose("write_joint_position_to_sim_mask", *args, **kwargs)
+
     def write_root_pose_to_sim(self, *args, **kwargs):
         self._write_pose("write_root_pose_to_sim", *args, **kwargs)
+
+    def write_root_pose_to_sim_index(self, *args, **kwargs):
+        self._write_pose("write_root_pose_to_sim_index", *args, **kwargs)
+
+    def write_root_pose_to_sim_mask(self, *args, **kwargs):
+        self._write_pose("write_root_pose_to_sim_mask", *args, **kwargs)
 
     def write_root_link_pose_to_sim(self, *args, **kwargs):
         self._write_pose("write_root_link_pose_to_sim", *args, **kwargs)
 
+    def write_root_link_pose_to_sim_index(self, *args, **kwargs):
+        self._write_pose("write_root_link_pose_to_sim_index", *args, **kwargs)
+
+    def write_root_link_pose_to_sim_mask(self, *args, **kwargs):
+        self._write_pose("write_root_link_pose_to_sim_mask", *args, **kwargs)
+
     def write_root_com_pose_to_sim(self, *args, **kwargs):
         self._write_pose("write_root_com_pose_to_sim", *args, **kwargs)
+
+    def write_root_com_pose_to_sim_index(self, *args, **kwargs):
+        self._write_pose("write_root_com_pose_to_sim_index", *args, **kwargs)
+
+    def write_root_com_pose_to_sim_mask(self, *args, **kwargs):
+        self._write_pose("write_root_com_pose_to_sim_mask", *args, **kwargs)
 
     def _write_pose(self, writer: str, *args, **kwargs):
         """Calls the articulation's writer and teleports the UIPC objects along."""

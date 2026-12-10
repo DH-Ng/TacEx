@@ -11,6 +11,8 @@ import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import warp as wp
+
 import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
 from isaaclab.controllers.differential_ik import DifferentialIKController
@@ -49,7 +51,11 @@ class TacExRobot:
         # The class is checked instead of the instance, to not evaluate properties (they can fail before `sim.reset()`).
         articulation = self.__dict__.get("articulation")
         own = name in self.__dict__ or hasattr(type(self), name)
-        if not own and articulation is not None and (name in articulation.__dict__ or hasattr(type(articulation), name)):
+        if (
+            not own
+            and articulation is not None
+            and (name in articulation.__dict__ or hasattr(type(articulation), name))
+        ):
             setattr(articulation, name, value)
         else:
             super().__setattr__(name, value)
@@ -82,7 +88,8 @@ class TacExRobot:
         self._ee_rot_offset = torch.tensor(cfg.ee_offset_rot, device=self.device).repeat(self.num_instances, 1)
 
         self._ik_commands = torch.zeros((self.num_instances, self._ik_controller.action_dim), device=self.device)
-        self._ik_commands[:, 3] = 1.0  # valid default quaternion
+        if self._ik_controller.action_dim == 7:
+            self._ik_commands[:, 6] = 1.0  # valid default quaternion (x, y, z, w)
         self._cartesian_mask = torch.zeros(self.num_instances, dtype=torch.bool, device=self.device)
         """False: env uses joint targets, True: env uses cartesian target (IK)."""
 
@@ -97,8 +104,8 @@ class TacExRobot:
     def _body_pose_b(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Pose of the IK body (without offset) in the robot root frame."""
         self._init_ik_controller()
-        body_pose_w = self.data.body_pose_w[:, self._ik_body_idx]
-        root_pose_w = self.data.root_pose_w
+        body_pose_w = self.data.body_pose_w.torch[:, self._ik_body_idx]
+        root_pose_w = self.data.root_pose_w.torch
         return math_utils.subtract_frame_transforms(
             root_pose_w[:, 0:3], root_pose_w[:, 3:7], body_pose_w[:, 0:3], body_pose_w[:, 3:7]
         )
@@ -116,7 +123,7 @@ class TacExRobot:
 
         Args:
             pos: Target positions, shape (len(env_ids), 3).
-            quat: Target orientations (w, x, y, z), shape (len(env_ids), 4).
+            quat: Target orientations (x, y, z, w), shape (len(env_ids), 4).
             env_ids: Envs to apply the target to. Defaults to all.
         """
         self._init_ik_controller()
@@ -127,8 +134,12 @@ class TacExRobot:
         self._ik_controller.set_command(self._ik_commands)
         self._cartesian_mask[env_ids] = True
 
-    def set_joint_position_target(
-        self, target: torch.Tensor, joint_ids: Sequence[int] | slice | None = None, env_ids: Sequence[int] | None = None
+    def set_joint_position_target_index(
+        self,
+        *,
+        target: torch.Tensor,
+        joint_ids: Sequence[int] | slice | None = None,
+        env_ids: Sequence[int] | None = None,
     ):
         """Set joint position targets into internal buffers.
 
@@ -140,9 +151,28 @@ class TacExRobot:
             ``env_ids`` should be a tensor (or None), like for the Isaac Lab method.
         """
         self._init_ik_controller()
-        self.articulation.set_joint_position_target(target, joint_ids=joint_ids, env_ids=env_ids)
+        self.articulation.set_joint_position_target_index(target=target, joint_ids=joint_ids, env_ids=env_ids)
         if self._includes_ik_joints(joint_ids):
             self._cartesian_mask[slice(None) if env_ids is None else env_ids] = False
+
+    def set_joint_position_target_mask(
+        self, *, target: torch.Tensor, joint_mask: wp.array | None = None, env_mask: wp.array | None = None
+    ):
+        """Like :meth:`set_joint_position_target_index`, with the joints and envs given as boolean masks."""
+        self._init_ik_controller()
+        self.articulation.set_joint_position_target_mask(target=target, joint_mask=joint_mask, env_mask=env_mask)
+        joint_ids = None if joint_mask is None else wp.to_torch(joint_mask).nonzero().flatten()
+        if self._includes_ik_joints(joint_ids):
+            if env_mask is None:
+                self._cartesian_mask[:] = False
+            else:
+                self._cartesian_mask[wp.to_torch(env_mask)] = False
+
+    def set_joint_position_target(
+        self, target: torch.Tensor, joint_ids: Sequence[int] | slice | None = None, env_ids: Sequence[int] | None = None
+    ):
+        """Deprecated name of :meth:`set_joint_position_target_index`, as in Isaac Lab."""
+        self.set_joint_position_target_index(target=target, joint_ids=joint_ids, env_ids=env_ids)
 
     def _includes_ik_joints(self, joint_ids: Sequence[int] | slice | None) -> bool:
         if joint_ids is None or isinstance(joint_ids, slice):
@@ -153,9 +183,9 @@ class TacExRobot:
 
     def _ee_jacobian_b(self) -> torch.Tensor:
         """Jacobian of the controlled frame (incl. offset) in the robot root frame, shape (N, 6, len(ik_joints))."""
-        jacobian = self.root_physx_view.get_jacobians()[:, self._jacobi_body_idx][:, :, self._jacobi_joint_ids]
+        jacobian = self.data.body_link_jacobian_w.torch[:, self._jacobi_body_idx][:, :, self._jacobi_joint_ids]
         # rotate jacobian from world into base frame
-        base_rot_matrix = math_utils.matrix_from_quat(math_utils.quat_inv(self.data.root_quat_w))
+        base_rot_matrix = math_utils.matrix_from_quat(math_utils.quat_inv(self.data.root_quat_w.torch))
         jacobian = jacobian.clone()
         jacobian[:, :3, :] = torch.bmm(base_rot_matrix, jacobian[:, :3, :])
         jacobian[:, 3:, :] = torch.bmm(base_rot_matrix, jacobian[:, 3:, :])
@@ -171,7 +201,7 @@ class TacExRobot:
         self._init_ik_controller()
         jacobian = self._ee_jacobian_b()
         ee_pos_b, ee_quat_b = self.ee_pose_b
-        joint_pos = self.data.joint_pos[:, self._ik_joint_ids]
+        joint_pos = self.data.joint_pos.torch[:, self._ik_joint_ids]
         return self._ik_controller.compute(ee_pos_b, ee_quat_b, jacobian, joint_pos)
 
     def _apply_ik_targets(self):
@@ -180,15 +210,19 @@ class TacExRobot:
         if self._cartesian_mask.any():
             joint_pos_des = self.compute_ik_joint_targets()
             ids = torch.nonzero(self._cartesian_mask).squeeze(-1)
-            self.articulation.set_joint_position_target(joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids)
+            self.articulation.set_joint_position_target_index(
+                target=joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids
+            )
 
     def write_data_to_sim(self):
         self._apply_ik_targets()
         self.articulation.write_data_to_sim()
 
-    def reset(self, env_ids: Sequence[int] | None = None):
-        self.articulation.reset(env_ids)
+    def reset(self, env_ids: Sequence[int] | None = None, env_mask: wp.array | None = None):
+        self.articulation.reset(env_ids, env_mask)
         self._init_ik_controller()
+        if env_mask is not None:
+            env_ids = wp.to_torch(env_mask).nonzero().flatten()
         self._ik_controller.reset(env_ids)
         self._cartesian_mask[slice(None) if env_ids is None else env_ids] = False
 
@@ -218,8 +252,8 @@ class TacExRobot:
             self.update(dt)
             elapsed += dt
             err = (
-                self.data.joint_pos_target[env_ids][:, self._ik_joint_ids]
-                - self.data.joint_pos[env_ids][:, self._ik_joint_ids]
+                self.data.joint_pos_target.torch[env_ids][:, self._ik_joint_ids]
+                - self.data.joint_pos.torch[env_ids][:, self._ik_joint_ids]
             ).abs()
             if err.max() < tolerance:
                 return True

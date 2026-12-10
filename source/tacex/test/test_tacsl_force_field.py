@@ -18,12 +18,13 @@ simulation_app = AppLauncher(headless=True, enable_cameras=True).app
 
 """Rest everything follows."""
 
-import pytest
 import torch
+
+import pytest
+from pxr import Gf, UsdGeom
 
 import isaaclab.sim as sim_utils
 from isaaclab.sim import schemas
-from pxr import Gf, UsdGeom
 
 from tacex import GelSightSensor
 from tacex.simulation_approaches.tacsl.tacsl_sim import TacSLSimulator  # not via the package: no silent ImportError
@@ -83,7 +84,6 @@ def _build_scene():
             f"{env}/Object/geometry/mesh", sim_utils.SDFMeshPropertiesCfg(sdf_resolution=256)
         )
         _spawn_scaled_sphere(f"{env}/ScaledObject", sphere_z)
-    sim_utils.update_stage()
 
 
 def _spawn_scaled_sphere(path: str, center_z: float):
@@ -106,7 +106,9 @@ def _spawn_scaled_sphere(path: str, center_z: float):
     transform = UsdGeom.XformCache().GetLocalTransformation(mesh)[0]
     assert abs(transform.ExtractTranslation()[2] - SCALED_MESH_OFFSET[2]) < 1e-9
     assert abs(Gf.Transform(transform).GetScale()[0] - 2 * SPHERE_RADIUS) < 1e-6, "mesh transform not applied"
-    schemas.define_mesh_collision_properties(f"{path}/geometry/mesh", sim_utils.SDFMeshPropertiesCfg(sdf_resolution=256))
+    schemas.define_mesh_collision_properties(
+        f"{path}/geometry/mesh", sim_utils.SDFMeshPropertiesCfg(sdf_resolution=256)
+    )
 
 
 def _sensor_cfg(
@@ -122,7 +124,7 @@ def _sensor_cfg(
         )
     )
     return GELSIGHT_MINI_TACSL_CFG.replace(
-        prim_path=f"/World/envs/env_.*/{prim_name}",
+        prim_path=f"/World/envs/env_[^/]+/{prim_name}",
         optical_sim_cfg=None,
         force_field_sim_cfg=tacsl_cfg,
         data_types=list(data_types),

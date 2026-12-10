@@ -107,7 +107,7 @@ class GelSightSensorCfg(SensorBaseCfg):
 
     max_indentation_depth: float = 0.0
     """The maximum indentation depth in [m].
-    
+
     Used e.g. for normalizing height map w.r.t to possible indentation depth range.
     """
 
@@ -129,15 +129,15 @@ class GelSightSensorCfg(SensorBaseCfg):
         update_latest_camera_pose: bool = False
 
         camera_pos_offset: tuple[float, float, float] = (0.0000, -0.0001, 0.0)
-        """Translation of camera w.r.t to sensor frame. 
-        
+        """Translation of camera w.r.t to sensor frame.
+
         Even very small changes can lead to relativly big differences in the indentation location.
 
         Defaults to (0.0000, -0.0001, 0.0) for the GelSight Mini. This offset places the camera in the center of the gelpad frame.
         """
 
-        camera_rot_offset: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 0.0)
-        """Quaternion rotation (w, x, y, z) w.r.t. the parent frame. Defaults to (0.0, 1.0, 0.0, 0.0)."""
+        camera_rot_offset: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+        """Quaternion rotation (x, y, z, w) w.r.t. the parent frame. Defaults to (1.0, 0.0, 0.0, 0.0)."""
 
         mm_per_pixel: float = 0.0634
         """Scale of the real tactile RGB image in mm/pixel, measured on an image with resolution ``reference_img_res``.

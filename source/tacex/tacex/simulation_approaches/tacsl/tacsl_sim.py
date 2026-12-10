@@ -17,23 +17,22 @@ from __future__ import annotations
 
 import itertools
 import logging
+import numpy as np
 import re
+import torch
+import trimesh
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import cv2
-import numpy as np
-import torch
 import torchvision.transforms.functional as F
-import trimesh
+import warp as wp
+from isaaclab_contrib.sensors.tacsl_sensor import VisuoTactileSensor, VisuoTactileSensorData
+from isaaclab_contrib.sensors.tacsl_sensor.visuotactile_render import GelsightRender
 from pxr import Gf, UsdGeom, UsdPhysics
 
 import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
-from isaacsim.core.simulation_manager import SimulationManager
-
-from isaaclab_contrib.sensors.tacsl_sensor import VisuoTactileSensor, VisuoTactileSensorData
-from isaaclab_contrib.sensors.tacsl_sensor.visuotactile_render import GelsightRender
 
 from ..gelsight_simulator import GelSightSimulator
 from .force_field_image import draw_force_field, draw_marker_force
@@ -157,7 +156,7 @@ class TacSLSimulator(GelSightSimulator):
             elastomer_prim=elastomer_prims[0],
             num_envs=self._num_envs,
             device=self._device,
-            physics_sim_view=SimulationManager.get_physics_sim_view(),
+            physics_sim_view=sim_utils.SimulationContext.instance().physics_manager.get_physics_sim_view(),
         )
         self._force_field._initialize_force_field()
 
@@ -197,9 +196,10 @@ class TacSLSimulator(GelSightSimulator):
         width, height = img_res
         # pinhole camera which sees view_width_m x view_height_m at the gel surface
         gel_distance = self.sensor.cfg.get_gel_surface_to_camera_distance_m()
-        focal = torch.tensor(
-            [width / cam_cfg.view_width_m, height / cam_cfg.view_height_m], device=self._device
-        ) * gel_distance
+        focal = (
+            torch.tensor([width / cam_cfg.view_width_m, height / cam_cfg.view_height_m], device=self._device)
+            * gel_distance
+        )
         center = torch.tensor([width / 2, height / 2], device=self._device)
         self._point_pixels = center + torch.stack([rel @ right, rel @ down], dim=-1) / distance[:, None] * focal
 
@@ -212,8 +212,8 @@ class TacSLSimulator(GelSightSimulator):
         self._marker_weights = near / count.clamp(min=1)
         if (count == 0).any():
             logger.warning(
-                f"TacSL marker force: {int((count == 0).sum())} of {len(self._marker_pos)} markers have no tactile point"
-                " within marker_pool_radius_mm, their force stays zero."
+                f"TacSL marker force: {int((count == 0).sum())} of {len(self._marker_pos)} markers have no tactile"
+                " point within marker_pool_radius_mm, their force stays zero."
             )
 
         # tactile frame -> elastomer body frame -> camera image axes
@@ -256,11 +256,12 @@ class TacSLSimulator(GelSightSimulator):
         """Replaces ``{ENV_REGEX_NS}`` (not resolved by the scene inside simulator cfgs) using the sensor prim path."""
         if expr is None or "{ENV_REGEX_NS}" not in expr:
             return expr
-        match = re.match(r"^(.*?/env_\.\*)", self.sensor.cfg.prim_path)
+        # the env wildcard is 'env_.*' or, in paths filled in by the InteractiveScene, 'env_[^/]+'
+        match = re.match(r"^(.*?/env_(?:\.\*|\[\^/\]\+))", self.sensor.cfg.prim_path)
         if match is None:
             raise ValueError(
                 f"Cannot resolve '{{ENV_REGEX_NS}}' in '{expr}': the sensor prim path '{self.sensor.cfg.prim_path}'"
-                " contains no 'env_.*'. Use the full prim path expression instead."
+                " contains no 'env_[^/]+' or 'env_.*'. Use the full prim path expression instead."
             )
         return expr.format(ENV_REGEX_NS=match.group(1))
 
@@ -311,7 +312,9 @@ class TacSLSimulator(GelSightSimulator):
             out["shear_force"][:] = ff._data.tactile_shear_force
         if "marker_force" in self._output_buffers:
             out = self._output_buffers["marker_force"]
-            out[:] = self.compute_marker_force(ff._data.tactile_normal_force, ff._data.tactile_shear_force).to(out.device)
+            out[:] = self.compute_marker_force(ff._data.tactile_normal_force, ff._data.tactile_shear_force).to(
+                out.device
+            )
         if "force_field_image" in self._output_buffers:
             out = self._output_buffers["force_field_image"]
             images = self._render_force_images(ff._data.tactile_normal_force, ff._data.tactile_shear_force)
@@ -449,7 +452,9 @@ class _TacSLForceField(VisuoTactileSensor):
     is wrapped (see :class:`_BodyFrameSdfView`).
     """
 
-    def __init__(self, cfg: TacSLForceFieldCfg, elastomer_prim, num_envs: int, device: str, physics_sim_view):  # noqa: D107
+    def __init__(
+        self, cfg: TacSLForceFieldCfg, elastomer_prim, num_envs: int, device: str, physics_sim_view
+    ):  # noqa: D107
         self.cfg = cfg
         self._data = VisuoTactileSensorData()
         self._device = device
@@ -473,13 +478,15 @@ class _TacSLForceField(VisuoTactileSensor):
 
     def _create_physx_views(self) -> None:
         """TacSL's views, with the contact object's SDF queried in its rigid body frame."""
+        # TacSL takes the elastomer body to be the parent of its sensor prim
+        self.cfg.prim_path = f"{self.cfg.elastomer_prim_path_expr}/tactile_sensor"
         super()._create_physx_views()
         if self.cfg.contact_object_prim_path_expr is None:
             return
         mesh_prim, body_prim = self._find_contact_object_components()
         # the same mesh and body in every env, in env order (like the views)
-        mesh_path = mesh_prim.GetPath().pathString.replace("env_0", "env_.*")
-        body_path = body_prim.GetPath().pathString.replace("env_0", "env_.*")
+        mesh_path = mesh_prim.GetPath().pathString.replace("env_0", "env_[^/]+")
+        body_path = body_prim.GetPath().pathString.replace("env_0", "env_[^/]+")
         meshes = sim_utils.find_matching_prims(mesh_path)
         bodies = sim_utils.find_matching_prims(body_path)
         if len(meshes) != self._num_envs or len(bodies) != self._num_envs:
@@ -487,7 +494,9 @@ class _TacSLForceField(VisuoTactileSensor):
                 f"TacSL force field: found {len(meshes)} contact meshes for '{mesh_path}' and {len(bodies)} bodies for"
                 f" '{body_path}', expected {self._num_envs} of each (one per env)."
             )
-        mesh_to_body = np.stack([_mesh_to_body_transform(mesh, body) for mesh, body in zip(meshes, bodies, strict=True)])
+        mesh_to_body = np.stack(
+            [_mesh_to_body_transform(mesh, body) for mesh, body in zip(meshes, bodies, strict=True)]
+        )
         mesh_to_body = torch.tensor(mesh_to_body, dtype=torch.float32, device=self._device)
         # row-vector convention -> p_body = linear @ p_mesh + translation
         self._contact_object_sdf_view = _BodyFrameSdfView(
@@ -599,17 +608,17 @@ class _BodyFrameSdfView:
         self._translation = translation
         self._mean_scale = torch.linalg.det(linear).abs() ** (1.0 / 3.0)
 
-    def get_sdf_and_gradients(self, points: torch.Tensor) -> torch.Tensor:
+    def get_sdf_and_gradients(self, points: wp.array) -> wp.array:
         """(N, P, 4) for points (N, P, 3) in the body frame: unit gradient in the body frame and signed distance (m)."""
-        points_mesh = (points - self._translation[:, None, :]) @ self._inverse.transpose(1, 2)
-        result = self._view.get_sdf_and_gradients(points_mesh)
+        points_mesh = (wp.to_torch(points) - self._translation[:, None, :]) @ self._inverse.transpose(1, 2)
+        result = wp.to_torch(self._view.get_sdf_and_gradients(wp.from_torch(points_mesh)))
         # normals transform with the inverse transpose; its length converts the distance
         normal = torch.nn.functional.normalize(result[..., :3], dim=-1) @ self._inverse
         length = torch.linalg.vector_norm(normal, dim=-1)
         # no gradient (e.g. deep inside, equally far from the surface): mean scale
         scale = torch.where(length > 1e-9, 1.0 / length.clamp(min=1e-9), self._mean_scale[:, None])
         gradient = normal / length.clamp(min=1e-9)[..., None]
-        return torch.cat([gradient, (result[..., 3] * scale)[..., None]], dim=-1)
+        return wp.from_torch(torch.cat([gradient, (result[..., 3] * scale)[..., None]], dim=-1))
 
 
 def _mesh_to_body_transform(mesh_prim, body_prim) -> np.ndarray:

@@ -7,14 +7,12 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import cv2
-import isaacsim.core.utils.prims as prims_utils
-import omni.kit.commands
-import omni.usd
+import warp as wp
 from pxr import Sdf
 
 import isaaclab.sim as sim_utils
-from isaaclab.sensors import SensorBase, TiledCamera, TiledCameraCfg
-from isaaclab.sim.views import XformPrimView
+from isaaclab.sensors import Camera, CameraCfg, SensorBase
+from isaaclab.sim.views import FrameView
 
 from .gelsight_sensor_data import GelSightSensorData
 from .latency import FrameDelayBuffer
@@ -236,7 +234,7 @@ class GelSightSensor(SensorBase):
     """
 
     # MARK: reset
-    def reset(self, env_ids: Sequence[int] | None = None):
+    def reset(self, env_ids: Sequence[int] | None = None, env_mask: wp.array | None = None):
         """Resets the sensor: the ``env_ids`` envs show no contact until their next update.
 
         Their height maps and indentation depths are zero and the simulated outputs hold the no-contact state, also if
@@ -244,11 +242,15 @@ class GelSightSensor(SensorBase):
         simulation renders again.
         """
         # reset the timestamps
-        super().reset(env_ids)
-        # resolve None
+        super().reset(env_ids, env_mask)
+        # resolve the envs to reset to indices
         # note: cannot do smart indexing here since we do a for loop over data.
-        if env_ids is None:
+        if env_mask is not None:
+            env_ids = wp.to_torch(env_mask).nonzero().flatten().to(self._device)
+        elif env_ids is None:
             env_ids = self._ALL_INDICES  # type: ignore
+        elif isinstance(env_ids, slice):
+            env_ids = self._ALL_INDICES[env_ids]
 
         # reset camera (only these envs: the camera shares the sensor's timestamps)
         if self.camera is not None:
@@ -286,7 +288,8 @@ class GelSightSensor(SensorBase):
 
         # SensorBase marks reset envs as outdated, i.e. the next access of the data would simulate them again, from the
         # camera image before the reset. They are due again with the next update.
-        self._is_outdated[torch.as_tensor(env_ids, device=self._is_outdated.device)] = False
+        is_outdated = wp.to_torch(self._is_outdated)
+        is_outdated[torch.as_tensor(env_ids, device=is_outdated.device)] = False
         self._reset_pending[torch.as_tensor(env_ids, device=self._reset_pending.device)] = True
 
         if (self.marker_motion_simulator is not None) and ("marker_motion" in self.cfg.data_types):
@@ -377,9 +380,7 @@ class GelSightSensor(SensorBase):
         # NOTE: use Isaac Lab's view, not isaacsim.core.prims.XFormPrim. The Isaac Sim view registers a prim-deletion
         # callback that cannot be deregistered; once the view is dropped, the next prim deletion (e.g. the camera's
         # annotator detach on env close) hits a dead weakref and Kit terminates.
-        self._prim_view = XformPrimView(
-            self.cfg.prim_path, device=self._device, validate_xform_ops=False, stage=self.stage
-        )
+        self._prim_view = FrameView(self.cfg.prim_path, device=self._device, validate_xform_ops=False, stage=self.stage)
         # Check that sizes are correct
         if self._prim_view.count != self._num_envs:
             raise RuntimeError(
@@ -456,7 +457,7 @@ class GelSightSensor(SensorBase):
         # print(self)
 
     # MARK: _update_buffers_impl
-    def _update_buffers_impl(self, env_ids: Sequence[int]):
+    def _update_buffers_impl(self, env_mask: wp.array):
         """Updates the internal buffer with the latest data from the sensor.
 
         This function reads ...
@@ -467,6 +468,11 @@ class GelSightSensor(SensorBase):
         # self._data.orientation = self._sensor_prim.GetAttribute(
         #     "xformOp:rotation"
         # ).Get()
+
+        env_ids = wp.to_torch(env_mask).nonzero().flatten().to(self._device)
+        # also called if the data is read and no env is due
+        if len(env_ids) == 0:
+            return
 
         self._frame[env_ids] += 1
 
@@ -496,7 +502,7 @@ class GelSightSensor(SensorBase):
                 self._get_camera_depth()
 
             if "camera_rgb" in self.cfg.data_types:
-                self._data.output["camera_rgb"][:] = self.camera.data.output["rgb"]
+                self._data.output["camera_rgb"][:] = self.camera.data.output["rgb"].torch
 
         if self.compute_indentation_depth_func is not None:
             # get height map and indentation depth data
@@ -629,6 +635,8 @@ class GelSightSensor(SensorBase):
     def _debug_vis_callback(self, event):
         if not self._debug_vis_is_initialized:
             return
+
+        import omni.ui  # only available with the Kit GUI
 
         # Update the GUI windows
         for i, prim in enumerate(
@@ -795,7 +803,7 @@ class GelSightSensor(SensorBase):
 
     def _get_camera_depth(self):
         if self.camera is not None:
-            depth_output = self.camera.data.output["depth"][
+            depth_output = self.camera.data.output["depth"].torch[
                 :, :, :, 0
             ]  # tiled camera gives us data with shape (num_cameras, height, width, num_channels),
             # clip camera values that are = inf
@@ -817,7 +825,7 @@ class GelSightSensor(SensorBase):
 
     def _get_height_map(self):
         if self.camera is not None:
-            self._data.output["height_map"][:] = self.camera.data.output["depth"][
+            self._data.output["height_map"][:] = self.camera.data.output["depth"].torch[
                 :, :, :, 0
             ]  # tiled camera gives us data with shape (num_cameras, height, width, num_channels),
             # clip camera values that are = inf
@@ -858,7 +866,7 @@ class GelSightSensor(SensorBase):
                 " reads as indented."
             )
 
-    def _create_tiled_camera(self) -> TiledCamera:
+    def _create_tiled_camera(self) -> Camera:
         prim_path = self.cfg.prim_path + f"/{self.cfg.sensor_camera_cfg.prim_name}"
         # delete existing camera prim
         # sim_utils.delete_prim(prim_path)
@@ -886,10 +894,10 @@ class GelSightSensor(SensorBase):
         horizontal_aperture = (view_width_m * focal_length) / focus_distance_m
         vertical_aperture = (view_height_m * focal_length) / focus_distance_m
 
-        self.camera_cfg: TiledCameraCfg = TiledCameraCfg(
+        self.camera_cfg: CameraCfg = CameraCfg(
             prim_path=prim_path,
             update_period=self.cfg.sensor_camera_cfg.update_period,
-            offset=TiledCameraCfg.OffsetCfg(
+            offset=CameraCfg.OffsetCfg(
                 pos=self.cfg.sensor_camera_cfg.camera_pos_offset,
                 rot=self.cfg.sensor_camera_cfg.camera_rot_offset,
                 convention="opengl",
@@ -908,7 +916,7 @@ class GelSightSensor(SensorBase):
             ),
             depth_clipping_behavior="max",
         )
-        return TiledCamera(cfg=self.camera_cfg)
+        return Camera(cfg=self.camera_cfg)
 
     """
     Internal simulation callbacks.

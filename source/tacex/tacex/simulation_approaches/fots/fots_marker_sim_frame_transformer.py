@@ -147,7 +147,7 @@ class FOTSMarkerFrameTransformerSimulator(GelSightSimulator):
 
                 # print("rel_pos in pix ", self.cfg.mm_to_pixel*rel_pos[0] + self.marker_motion_sim.tactile_img_width/2, self.cfg.mm_to_pixel*rel_pos[1] + self.marker_motion_sim.tactile_img_height/2)
                 # print("rel_pos ", rel_pos)
-                rel_orient = self.frame_transformer.data.target_quat_source[env_id]
+                rel_orient = self.frame_transformer.data.target_quat_source.torch[env_id]
                 roll, pitch, yaw = euler_xyz_from_quat(rel_orient)
 
                 theta = yaw.cpu().numpy()[0]  # -> only use the first target_frame #TODO fix that?

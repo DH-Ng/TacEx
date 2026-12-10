@@ -123,8 +123,8 @@ class FemBasedMarkerSim:
     def transform_camera_to_world_frame(self, input_vertices):
         # self.camera._update_poses(self.camera._ALL_INDICES)
         # math_utils.convert_camera_frame_orientation_convention
-        cam_pos_w = self.camera._data.pos_w
-        cam_quat_w = self.camera._data.quat_w_ros  # quat_w_opengl #quat_w_world
+        cam_pos_w = self.camera._data.pos_w.torch
+        cam_quat_w = self.camera._data.quat_w_ros.torch  # quat_w_opengl #quat_w_world
 
         # NOTE: I think there is a slight delay between camera pose data, thats why marker sim with FEM bad in case of fast movement
         # self._ALL_INDICES = torch.arange(self.camera._num_envs, device=self.camera._device, dtype=torch.long)
@@ -138,8 +138,8 @@ class FemBasedMarkerSim:
         # self.camera._update_poses(self.camera._ALL_INDICES)
         # math_utils.convert_camera_frame_orientation_convention
         if cam_pos_w is None:
-            cam_pos_w = self.camera._data.pos_w
-            cam_quat_w = self.camera._data.quat_w_ros
+            cam_pos_w = self.camera._data.pos_w.torch
+            cam_quat_w = self.camera._data.quat_w_ros.torch
         cam_quat_w_inv = math_utils.quat_inv(cam_quat_w)
 
         rot_inv = math_utils.matrix_from_quat(cam_quat_w_inv)
@@ -216,7 +216,7 @@ class FemBasedMarkerSim:
         q = tf.ExtractRotation().GetQuaternion()
         cam_pos = torch.tensor([list(tf.ExtractTranslation())], device=self.camera._device, dtype=torch.float32)
         cam_quat_opengl = torch.tensor(
-            [[q.GetReal(), *q.GetImaginary()]], device=self.camera._device, dtype=torch.float32
+            [[*q.GetImaginary(), q.GetReal()]], device=self.camera._device, dtype=torch.float32
         )
         cam_quat_ros = math_utils.convert_camera_frame_orientation_convention(
             cam_quat_opengl, origin="opengl", target="ros"

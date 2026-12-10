@@ -155,14 +155,14 @@ class FOTSMarkerSimulator(GelSightSimulator):
                 # rel position/orientation of obj to sensor
                 if self.frame_transformer is not None:
                     self.frame_transformer.update(dt=0.001)
-                    rel_pos = self.frame_transformer.data.target_pos_source.cpu().numpy()[
+                    rel_pos = self.frame_transformer.data.target_pos_source.torch.cpu().numpy()[
                         env_id, 0, :
                     ]  # target_pos_source shape is (num_envs, num_targets, 3)
                     rel_pos *= 1000  # convert to mm
 
                     # print("rel_pos in pix ", self.cfg.mm_to_pixel*rel_pos[0] + self.marker_motion_sim.tactile_img_width/2, self.cfg.mm_to_pixel*rel_pos[1] + self.marker_motion_sim.tactile_img_height/2)
                     # print("rel_pos ", rel_pos)
-                    rel_orient = self.frame_transformer.data.target_quat_source[
+                    rel_orient = self.frame_transformer.data.target_quat_source.torch[
                         env_id
                     ]  # currently only one target_frame is used
                     roll, pitch, yaw = euler_xyz_from_quat(rel_orient)

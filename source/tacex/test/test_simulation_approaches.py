@@ -30,8 +30,10 @@ simulation_app = AppLauncher(headless=True, enable_cameras=True).app
 
 """Rest everything follows."""
 
-import pytest
 import torch
+
+import pytest
+import warp as wp
 
 import isaaclab.sim as sim_utils
 
@@ -42,12 +44,12 @@ from tacex.simulation_approaches.gpu_taxim import TaximSimulator
 from tacex.simulation_approaches.pix2pix import Pix2PixSimulator
 from tacex.simulation_approaches.tacsl.tacsl_sim import TacSLSimulator  # not via the package: no silent ImportError
 
-from tacex_assets.sensors.gelsight_mini.gsmini_tacsl import GELSIGHT_MINI_TACSL_CFG
 from tacex_assets.sensors.gelsight_mini import (
     GELSIGHT_MINI_PIX2PIX_CFG,
     GELSIGHT_MINI_TAXIM_CFG,
     GELSIGHT_MINI_TAXIM_FOTS_CFG,
 )
+from tacex_assets.sensors.gelsight_mini.gsmini_tacsl import GELSIGHT_MINI_TACSL_CFG
 
 DEVICE = "cuda"
 DT = 0.01
@@ -87,7 +89,7 @@ Sensor configs (one per approach).
 
 def _cfg(base_cfg: GelSightSensorCfg, group: str, **overrides) -> GelSightSensorCfg:
     cfg = base_cfg.replace(
-        prim_path=f"/World/{group}/env_.*/Sensor", sensor_camera_cfg=CAMERA_CFG, debug_vis=False, device=DEVICE
+        prim_path=f"/World/{group}/env_[^/]+/Sensor", sensor_camera_cfg=CAMERA_CFG, debug_vis=False, device=DEVICE
     )
     return cfg.replace(**overrides) if overrides else cfg
 
@@ -178,11 +180,9 @@ def scene():
     sim = sim_utils.SimulationContext(sim_utils.SimulationCfg(dt=DT, device=DEVICE))
     for group_idx, (group, cfg) in enumerate(SENSOR_CFGS.items()):
         _build_group(group_idx, group, cfg)
-    sim_utils.update_stage()
 
     _build_group(len(SENSOR_CFGS), "latency", LATENCY_CFG)
     _build_group(len(SENSOR_CFGS) + 1, "contact", CONTACT_CFG)
-    sim_utils.update_stage()
 
     sensors = {group: GelSightSensor(cfg) for group, cfg in SENSOR_CFGS.items()}
     latency_sensor = GelSightSensor(LATENCY_CFG)
@@ -342,6 +342,7 @@ def test_fots_reset_is_per_env(scene):
     assert torch.equal(after[NO_CONTACT_ENV], before[NO_CONTACT_ENV])
     assert len(sensor._data.output["traj"][kept_env]) > 0
 
+
 """
 Latency.
 """
@@ -385,7 +386,7 @@ def test_latency(scene, monkeypatch):
 
     # only env 0 is due: the others keep their frame and their history
     frame["k"] = 6
-    sensor._update_buffers_impl(torch.tensor([0], device=DEVICE))
+    sensor._update_buffers_impl(wp.from_torch(torch.arange(NUM_ENVS, device=DEVICE) == 0))
     assert shown() == [6, 4, 3]
     capture(7)
     assert shown() == [7, 5, 4]
@@ -404,6 +405,7 @@ def test_latency_unknown_data_type_raises():
     cfg = LATENCY_CFG.replace(latency=GelSightLatencyCfg(data_types=["marker_motion"]))
     with pytest.raises(ValueError, match="marker_motion"):
         GelSightSensor(cfg)
+
 
 """
 Contact outputs.
@@ -438,9 +440,7 @@ def test_contact_randomization(scene):
     height_map = sensor.data.output["height_map"].clone()
 
     original = simulator.cfg
-    simulator.cfg = original.replace(
-        randomization=ContactRandomizationCfg(gain=(2.0, 2.0), shift_x_px=(10.0, 10.0))
-    )
+    simulator.cfg = original.replace(randomization=ContactRandomizationCfg(gain=(2.0, 2.0), shift_x_px=(10.0, 10.0)))
     try:
         simulator._initialize_impl()
         _refresh(sim, sensor)

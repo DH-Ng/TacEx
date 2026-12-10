@@ -22,10 +22,10 @@ simulation_app = AppLauncher(headless=True, enable_cameras=True).app
 """Rest everything follows."""
 
 import os
+import torch
 from pathlib import Path
 
 import pytest
-import torch
 
 import isaaclab.sim as sim_utils
 
@@ -57,23 +57,27 @@ SENSOR_CFGS: dict[str, GelSightSensorCfg] = {
     # the camera and gel geometry of the GelSight Mini presets (view from mm_per_pixel and 320x240 reference image,
     # defined at the (undeformed) gel surface 24 + 4 = 28 mm in front of the camera).
     # The (undeformed) gel surface is used as reference distance.
-    "gsmini_preset": GeneralGelSightMiniCfg().replace(
-        sensor_camera_cfg=GELSIGHT_MINI_TAXIM_CFG.sensor_camera_cfg,
-        gelpad_dimensions=GELSIGHT_MINI_TAXIM_CFG.gelpad_dimensions,
-        gelpad_underside_to_camera_distance_m=GELSIGHT_MINI_TAXIM_CFG.gelpad_underside_to_camera_distance_m,
+    "gsmini_preset": (
+        GeneralGelSightMiniCfg().replace(
+            sensor_camera_cfg=GELSIGHT_MINI_TAXIM_CFG.sensor_camera_cfg,
+            gelpad_dimensions=GELSIGHT_MINI_TAXIM_CFG.gelpad_dimensions,
+            gelpad_underside_to_camera_distance_m=GELSIGHT_MINI_TAXIM_CFG.gelpad_underside_to_camera_distance_m,
+        )
     ),
     # different resolution, focal length, gel surface distance, scale and view size
-    "custom": GeneralGelSightMiniCfg().replace(
-        sensor_camera_cfg=GelSightSensorCfg.SensorCameraCfg(
-            resolution=(200, 100),
-            data_types=["depth"],
-            clipping_range_m=(0.02, 0.035),
-            focal_length_cm=2.0,
-            mm_per_pixel=0.15,  # -> view 30 x 15 mm
-            reference_img_res=(200, 100),
-            camera_pos_offset=(0.0, 0.0, 0.0),
-        ),
-        gelpad_underside_to_camera_distance_m=0.026,  # + 4 mm gelpad -> view defined at 30 mm
+    "custom": (
+        GeneralGelSightMiniCfg().replace(
+            sensor_camera_cfg=GelSightSensorCfg.SensorCameraCfg(
+                resolution=(200, 100),
+                data_types=["depth"],
+                clipping_range_m=(0.02, 0.035),
+                focal_length_cm=2.0,
+                mm_per_pixel=0.15,  # -> view 30 x 15 mm
+                reference_img_res=(200, 100),
+                camera_pos_offset=(0.0, 0.0, 0.0),
+            ),
+            gelpad_underside_to_camera_distance_m=0.026,  # + 4 mm gelpad -> view defined at 30 mm
+        )
     ),
 }
 
@@ -92,7 +96,7 @@ def _sensor_cfg(name: str, cfg: GelSightSensorCfg) -> GelSightSensorCfg:
     near, far = cfg.sensor_camera_cfg.clipping_range_m
     assert near < _target_distance(cfg) < far, f"{name}: target distance outside clipping range"
     return cfg.replace(
-        prim_path=f"/World/{name}/env_.*/Sensor",
+        prim_path=f"/World/{name}/env_[^/]+/Sensor",
         data_types=["height_map"],  # no simulation approach needed, we read the raw camera depth
         update_period=0.0,
         debug_vis=False,
@@ -127,7 +131,6 @@ def sensors():
     sim = sim_utils.SimulationContext(sim_utils.SimulationCfg(dt=DT, device="cuda"))
     for group_idx, (name, cfg) in enumerate(SENSOR_CFGS.items()):
         _build_scene(group_idx, name, cfg)
-    sim_utils.update_stage()
 
     sensors = {name: GelSightSensor(_sensor_cfg(name, cfg)) for name, cfg in SENSOR_CFGS.items()}
     sim.reset()
@@ -143,7 +146,7 @@ def _intrinsics_view(sensor: GelSightSensor) -> tuple[float, float]:
     """View size (m) at the gel surface from the camera's focal length in pixels (pinhole: px * d / f_px)."""
     width_px, height_px = sensor.cfg.sensor_camera_cfg.resolution
     d = _focus_distance(sensor.cfg)
-    K = sensor.camera.data.intrinsic_matrices[0]
+    K = sensor.camera.data.intrinsic_matrices.torch[0]
     return width_px * d / K[0, 0].item(), height_px * d / K[1, 1].item()
 
 
@@ -293,7 +296,7 @@ def test_view_size_rendered(sensors, name):
     width_px, height_px = cam_cfg.resolution
     far = cam_cfg.clipping_range_m[1]
 
-    depth = sensors[name].camera.data.output["depth"][..., 0]  # (num_envs, H, W), m, background = far clip
+    depth = sensors[name].camera.data.output["depth"].torch[..., 0]  # (num_envs, H, W), m, background = far clip
     assert depth.shape == (NUM_ENVS, height_px, width_px)
 
     for env_id in range(NUM_ENVS):

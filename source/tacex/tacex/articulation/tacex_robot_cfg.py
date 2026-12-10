@@ -29,8 +29,8 @@ class TacExRobotCfg(ArticulationCfg):
     ee_offset_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Position of the controlled frame relative to :attr:`ik_body_name`."""
 
-    ee_offset_rot: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
-    """Orientation (w, x, y, z) of the controlled frame relative to :attr:`ik_body_name`."""
+    ee_offset_rot: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+    """Orientation (x, y, z, w) of the controlled frame relative to :attr:`ik_body_name`."""
 
     @classmethod
     def from_articulation_cfg(cls, cfg: ArticulationCfg, **kwargs) -> TacExRobotCfg:
