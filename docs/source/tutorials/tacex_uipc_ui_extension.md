@@ -5,7 +5,7 @@ The `tacex_uipc` package also comes with a UI extension which is defined in `sou
 You can us it inside the "normal" ( = not standalone) Isaac Sim GUI.
 It enables you to
 
-- precompute a Tetrahedra mesh for a selected prim (via [wildmeshing](https://github.com/wildmeshing/wildmeshing-python) or Voxel based method)
+- precompute a Tetrahedra mesh for a selected prim (via [pytetwild](https://github.com/pyvista/pytetwild) or Voxel based method)
 - update the surface mesh based on the tetrahedra mesh
 - create precomputed data for the `UIPC x Isaac` Attachments
 - inspect the quality of a tet mesh (surface deviation, volume, number of tets, ...)

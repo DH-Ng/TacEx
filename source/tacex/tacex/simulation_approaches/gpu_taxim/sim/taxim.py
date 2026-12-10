@@ -31,7 +31,7 @@ def _mk_taxim_torch(
             device = "cuda" if torch.cuda.is_available() else "cpu"
         return TaximTorch(device=device, calib_folder=calib_folder, params=params)
     except ImportError:
-        raise ImportError("Could not import torch or torch-scatter. Please install both to use the torch backend.")
+        raise ImportError("Could not import torch or torchvision. Please install both to use the torch backend.")
 
 
 def _mk_taxim_jax(

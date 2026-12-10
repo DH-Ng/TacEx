@@ -10,7 +10,6 @@ from pathlib import Path
 from torch.nn.functional import conv2d
 from typing import Any
 
-import torch_scatter
 from torchvision.transforms import InterpolationMode
 from torchvision.transforms.functional import resize
 
@@ -36,10 +35,11 @@ def fast_conv2d(input: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
     kernel_pad_size = (0, kpx, 0, kpy)
     kernel_padded = torch.nn.functional.pad(kernel, kernel_pad_size, mode="constant", value=0.0)
 
-    input_ft = torch.fft.fft2(input_padded)
-    kernel_ft = torch.fft.fft2(kernel_padded[None])
+    # the data is real: half of the spectrum is enough
+    input_ft = torch.fft.rfft2(input_padded)
+    kernel_ft = torch.fft.rfft2(kernel_padded[None])
     output_ft = input_ft * torch.conj(kernel_ft)
-    output = torch.real(torch.fft.ifft2(output_ft))[
+    output = torch.fft.irfft2(output_ft, s=(input.shape[-2], input.shape[-1]))[
         ...,
         : input.shape[-2] - (kernel.shape[-2] - 1),
         : input.shape[-1] - (kernel.shape[-1] - 1),
@@ -140,6 +140,8 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
                 ).reshape(shadow_table.shape + (-1,))
                 / 255
             )
+            # number of steps of each shadow ray (direction, height), i.e. of the longest channel
+            self.__shadow_ray_length = torch.isfinite(self.__shadow_table_padded).sum(-1).amax(0)
 
             self.__get_gel_map_cached = lru_cache(self.__get_gel_map)
             self.__get_precomputed_features_cached = lru_cache(self.__get_precomputed_features)
@@ -425,79 +427,74 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
         enlarged_mask = dilated_mask[..., 0, :, :] != 0
         boundary_contact_mask = enlarged_mask & ~contact_mask
 
-        # get normal index to shadow table
-        norm_map = grad_dir[boundary_contact_mask] + np.pi
-        norm_idx = torch.floor(norm_map / self.sim_params.discretize_precision).long()
-
-        # get height index to shadow table
-        contact_height = self.__get_gel_map_cached(shape) - deformed_gel
-        contact_height_px = contact_height / self.sensor_params.pixmm
-        contact_map = contact_height_px[boundary_contact_mask]
-        height_idx = torch.floor(
-            (contact_map * self.sensor_params.pixmm - self.__shadow_depth_0) / self.sim_params.height_precision
-        ).long()
-        height_idx_shifted = height_idx + 6
-        max_height_idx = self.__shadow_table_padded.shape[2] - 1
-        height_idx_shifted[(height_idx_shifted < 0) | (height_idx_shifted >= max_height_idx)] = max_height_idx
-
-        shadow_table_sel = self.__shadow_table_padded[:, norm_idx, height_idx_shifted]
-        thetas = self.__shadow_direction_fan_angles[norm_idx]
-        steps = torch.arange(shadow_table_sel.shape[-1], device=self.device)
-
-        # (x,y) coordinates of all pixels to attach shadow
         batch_idx, y_coord, x_coord = torch.where(boundary_contact_mask)
-        x_coord_r = x_coord.reshape((-1, 1, 1))
-        y_coord_r = y_coord.reshape((-1, 1, 1))
 
+        # position in the shadow table, between the bins of direction and height
+        norm_pos = (grad_dir[batch_idx, y_coord, x_coord] + np.pi) / self.sim_params.discretize_precision
+        norm_low = torch.floor(norm_pos).long()
+        contact_map = (self.__get_gel_map_cached(shape) - deformed_gel)[batch_idx, y_coord, x_coord]
+        height_pos = (contact_map - self.__shadow_depth_0) / self.sim_params.height_precision + 6
+        height_low = torch.floor(height_pos).long()
+        max_height_idx = self.__shadow_table_padded.shape[2] - 1
+        corners = []
+        for off_n, weight_n in ((0, 1 - (norm_pos - norm_low)), (1, norm_pos - norm_low)):
+            n_idx = (norm_low + off_n) % self.__shadow_table_padded.shape[1]
+            for off_h, weight_h in ((0, 1 - (height_pos - height_low)), (1, height_pos - height_low)):
+                h_idx = height_low + off_h
+                h_idx = torch.where((h_idx < 0) | (h_idx >= max_height_idx), max_height_idx, h_idx)
+                corners.append((n_idx, h_idx, weight_n * weight_h))
+
+        ray_length = torch.stack([self.__shadow_ray_length[n, h] for n, h, _ in corners]).amax(0)
+        pixel = torch.repeat_interleave(ray_length)
+        step = torch.arange(pixel.shape[0], device=self.device) - (torch.cumsum(ray_length, 0) - ray_length)[pixel]
+
+        # (x,y) coordinates of all pixels to attach shadow, shape (entries, fan rays)
         shadow_step = self.sim_params.shadow_step(shape)
-
-        shadow_coords_x = (
-            x_coord_r + shadow_step[1] * (steps.reshape((1, 1, -1)) + 1) * torch.cos(thetas).unsqueeze(-1)
-        ).long()
-        shadow_coords_y = (
-            y_coord_r + shadow_step[0] * (steps.reshape((1, 1, -1)) + 1) * torch.sin(thetas).unsqueeze(-1)
-        ).long()
-        sc_x_clipped = torch.clip(shadow_coords_x, 0, width - 1)
-        sc_y_clipped = torch.clip(shadow_coords_y, 0, height - 1)
+        offset = (norm_pos - norm_low) * self.sim_params.discretize_precision
+        thetas = self.__shadow_direction_fan_angles[norm_low[pixel]] + offset[pixel].unsqueeze(-1)
+        x_start = x_coord[pixel].unsqueeze(-1)
+        y_start = y_coord[pixel].unsqueeze(-1)
+        distance = (step + 1).unsqueeze(-1)
+        shadow_coords_x = (x_start + shadow_step[1] * distance * torch.cos(thetas)).long()
+        shadow_coords_y = (y_start + shadow_step[0] * distance * torch.sin(thetas)).long()
+        batch_offset = batch_idx[pixel].unsqueeze(-1) * (width * height)
+        start_flat = batch_offset + y_start * width + x_start
+        target_flat = (
+            batch_offset
+            + torch.clip(shadow_coords_y, 0, height - 1) * width
+            + torch.clip(shadow_coords_x, 0, width - 1)
+        )
         sc_valid = (
             (shadow_coords_x >= 0)
             & (shadow_coords_x < width)
             & (shadow_coords_y >= 0)
             & (shadow_coords_y < height)
-            & (
-                deformed_gel_px[batch_idx[..., None, None], y_coord_r, x_coord_r]
-                < deformed_gel_px[batch_idx[..., None, None], sc_y_clipped, sc_x_clipped]
-            )
+            & (deformed_gel_px.flatten()[start_flat] < deformed_gel_px.flatten()[target_flat])
         )
-        valid_sc_x = shadow_coords_x[sc_valid]
-        valid_sc_y = shadow_coords_y[sc_valid]
-        valid_sc_batch = torch.broadcast_to(batch_idx[:, None, None], sc_valid.shape)[sc_valid]
-        sc_valid_idx_coord, _, sc_valid_idx_shadow_coord = torch.where(sc_valid)
-        valid_shadow_coords_values = shadow_table_sel[:, sc_valid_idx_coord, sc_valid_idx_shadow_coord]
-        valid_shadow_coords_flat = (valid_sc_batch * height + valid_sc_y) * width + valid_sc_x
-        shadow_img_flat = torch.full(
-            (sim_img_r.shape[1], sim_img_r.shape[0] * width * height),
-            np.inf,
-            device=self.device,
-        )
+
+        # invalid entries write inf, which changes nothing: no data dependent shapes needed
+        # a ray which has ended counts as no intensity change; inf where all four have
+        values, any_value = 0.0, False
+        for n_idx, h_idx, weight in corners:
+            corner = self.__shadow_table_padded[:, n_idx[pixel], h_idx[pixel], step]
+            present = torch.isfinite(corner)
+            values = values + weight[pixel] * torch.where(present, corner, 0.0)
+            any_value = any_value | present
+        values = torch.where(any_value, values, np.inf)
+        values = torch.where(sc_valid, values.unsqueeze(-1), np.inf).flatten(1)
+        index = torch.where(sc_valid, target_flat, 0).flatten()
         bs = sim_img_r.shape[0]
-        torch_scatter.scatter_min(
-            valid_shadow_coords_values,
-            valid_shadow_coords_flat,
-            dim_size=bs * width * height,
-            out=shadow_img_flat,
-        )
+        shadow_img_flat = torch.full((sim_img_r.shape[1], bs * width * height), np.inf, device=self.device)
+        # per pixel, keep the darkest of all shadow values which fall onto it (inf where there is none)
+        shadow_img_flat.scatter_reduce_(dim=1, index=index.expand_as(values), src=values, reduce="amin")
         shadow_img = torch.reshape(shadow_img_flat, (sim_img_r.shape[1], bs, height, width)).transpose(0, 1)
         sim_img_r = torch.minimum(sim_img_r, shadow_img)
 
-        shadow_sim = self.__gaussian_blur(
-            sim_img_r,
-            self.sim_params.shadow_blur_sigma(shape),
-        )
-        shadow_sim_img = self.__composite(shadow_sim)
-        shadow_sim_img_blurred = self.__gaussian_blur(shadow_sim_img, self.sim_params.deform_final_sigma(shape))
+        # only the intensity changes are blurred, the background stays as sharp as without shadows
+        shadow_sim = self.__gaussian_blur(sim_img_r, self.sim_params.shadow_blur_sigma(shape))
+        shadow_sim = self.__gaussian_blur(shadow_sim, self.sim_params.deform_final_sigma(shape))
 
-        return torch.clip(shadow_sim_img_blurred, 0, 1)
+        return torch.clip(self.__composite(shadow_sim), 0, 1)
 
     def __np_img_to_torch(self, img: np.ndarray, has_channels: bool = True) -> torch.Tensor:
         """

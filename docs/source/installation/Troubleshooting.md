@@ -32,9 +32,3 @@ Here are some things you can try:
 ```
 
 then look if you have the path like `ENV PATH="/opt/cmake/bin:${PATH}"` set. Removing it fixed the issue for me (I suppose this gets in the way of the conda installed cmake? This is actually needed in the docker setup). #hmm idk tbh if this was the issue -->
-
-## Other Errors
-- `RuntimeError: Detected that PyTorch and torch_scatter were compiled with different CUDA versions.`
-- `OSError: .../env_isaaclab/lib/python3.10/site-packages/torch_scatter/_version_cuda.so: undefined symbol: _ZN5torch3jit17parseSchemaOrNameERKSsb`
-
--\> find the correct `torch_scatter` version [here](https://data.pyg.org/whl/) and install via `pip install torch-scatter -f [the_url_to_the_version]`
