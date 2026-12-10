@@ -429,6 +429,8 @@ class UipcIsaacAttachments(UipcConstraint):
                 "Need an Articulation or a RigidBody object for the Isaac X UIPC attachment. Make sure that you set the"
                 " correct IsaacLab rigid object for the attachment in the _setup_scene method."
             )
+        # wrappers such as `TacExRobot` hold the asset in `articulation`, the type checks below need the asset itself
+        self.isaaclab_rigid_object = getattr(self.isaaclab_rigid_object, "articulation", self.isaaclab_rigid_object)
 
         if self.cfg.body_name is not None:
             self.rigid_body_id, found_body_name = self.isaaclab_rigid_object.find_bodies(self.cfg.body_name)

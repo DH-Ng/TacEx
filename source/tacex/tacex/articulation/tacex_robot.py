@@ -1,4 +1,4 @@
-"""Articulation that wraps the default IsaacLab Articulation class and extends it for TacEx.
+"""Wrapper around an Isaac Lab Articulation that extends it for TacEx.
 
 - Adds IK movement of the robot (omits need of external DiffIK logic in environments).
 - Adds robot reset with natural movement to reset pose, instead of "teleporting".
@@ -19,8 +19,14 @@ if TYPE_CHECKING:
     from .tacex_robot_cfg import TacExRobotCfg
 
 
-class TacExRobot(Articulation):
+class TacExRobot:
     """Articulation with built-in differential IK.
+
+    Holds an Isaac Lab :class:`Articulation` (:attr:`articulation`) instead of subclassing it. Reading and assigning
+    attributes which are not defined here is forwarded to it, so the robot can be used like an articulation, e.g. registered in
+    ``scene.articulations``. Register the robot itself, not :attr:`articulation`: otherwise IK is not applied.
+
+    Note: ``isinstance(robot, Articulation)`` is False. Pass :attr:`articulation` to code which checks the type.
 
     Cartesian targets (in the robot root frame) are set with :meth:`set_ee_pose_target`. Envs with a Cartesian
     target get their joint targets computed by IK inside :meth:`write_data_to_sim`, i.e., on every physics step.
@@ -29,15 +35,31 @@ class TacExRobot(Articulation):
     cfg: TacExRobotCfg
 
     def __init__(self, cfg: TacExRobotCfg) -> None:
-        super().__init__(cfg)
+        self.articulation = Articulation(cfg)
+        self._ik_controller = None
+
+    def __getattr__(self, name: str):
+        # only called if the attribute is not found on the wrapper
+        if name == "articulation":
+            raise AttributeError(name)
+        return getattr(self.articulation, name)
+
+    def __setattr__(self, name: str, value):
+        # Attributes which only the articulation has are set on it, all others on the wrapper.
+        # The class is checked instead of the instance, to not evaluate properties (they can fail before `sim.reset()`).
+        articulation = self.__dict__.get("articulation")
+        own = name in self.__dict__ or hasattr(type(self), name)
+        if not own and articulation is not None and (name in articulation.__dict__ or hasattr(type(articulation), name)):
+            setattr(articulation, name, value)
+        else:
+            super().__setattr__(name, value)
 
     # MARK: initialization
 
-    def _initialize_impl(self):
-        super()._initialize_impl()
-        self._init_ik_controller()
-
     def _init_ik_controller(self):
+        """Creates the IK buffers on first use, since they need the initialized articulation (after ``sim.reset()``)."""
+        if self._ik_controller is not None:
+            return
         cfg = self.cfg
         self._ik_controller = DifferentialIKController(
             cfg=cfg.ik_controller_cfg, num_envs=self.num_instances, device=self.device
@@ -69,10 +91,12 @@ class TacExRobot(Articulation):
     @property
     def ik_joint_ids(self) -> list[int]:
         """Ids of the joints that are controlled by IK."""
+        self._init_ik_controller()
         return self._ik_joint_ids
 
     def _body_pose_b(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Pose of the IK body (without offset) in the robot root frame."""
+        self._init_ik_controller()
         body_pose_w = self.data.body_pose_w[:, self._ik_body_idx]
         root_pose_w = self.data.root_pose_w
         return math_utils.subtract_frame_transforms(
@@ -95,6 +119,7 @@ class TacExRobot(Articulation):
             quat: Target orientations (w, x, y, z), shape (len(env_ids), 4).
             env_ids: Envs to apply the target to. Defaults to all.
         """
+        self._init_ik_controller()
         if env_ids is None:
             env_ids = slice(None)
         self._ik_commands[env_ids, :3] = pos
@@ -114,7 +139,8 @@ class TacExRobot(Articulation):
         Note:
             ``env_ids`` should be a tensor (or None), like for the Isaac Lab method.
         """
-        super().set_joint_position_target(target, joint_ids=joint_ids, env_ids=env_ids)
+        self._init_ik_controller()
+        self.articulation.set_joint_position_target(target, joint_ids=joint_ids, env_ids=env_ids)
         if self._includes_ik_joints(joint_ids):
             self._cartesian_mask[slice(None) if env_ids is None else env_ids] = False
 
@@ -142,6 +168,7 @@ class TacExRobot(Articulation):
 
     def compute_ik_joint_targets(self) -> torch.Tensor:
         """Joint position targets of the IK joints for the current cartesian command, shape (N, len(ik_joints))."""
+        self._init_ik_controller()
         jacobian = self._ee_jacobian_b()
         ee_pos_b, ee_quat_b = self.ee_pose_b
         joint_pos = self.data.joint_pos[:, self._ik_joint_ids]
@@ -149,17 +176,19 @@ class TacExRobot(Articulation):
 
     def _apply_ik_targets(self):
         """Set the joint position targets of the envs which are in cartesian control (no-op for the others)."""
+        self._init_ik_controller()
         if self._cartesian_mask.any():
             joint_pos_des = self.compute_ik_joint_targets()
             ids = torch.nonzero(self._cartesian_mask).squeeze(-1)
-            super().set_joint_position_target(joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids)
+            self.articulation.set_joint_position_target(joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids)
 
     def write_data_to_sim(self):
         self._apply_ik_targets()
-        super().write_data_to_sim()
+        self.articulation.write_data_to_sim()
 
     def reset(self, env_ids: Sequence[int] | None = None):
-        super().reset(env_ids)
+        self.articulation.reset(env_ids)
+        self._init_ik_controller()
         self._ik_controller.reset(env_ids)
         self._cartesian_mask[slice(None) if env_ids is None else env_ids] = False
 

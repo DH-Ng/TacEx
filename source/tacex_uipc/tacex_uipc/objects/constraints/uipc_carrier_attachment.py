@@ -138,7 +138,8 @@ class UipcIsaacCarrierAttachments:
         self.uipc_object = uipc_object
         uipc_sim = uipc_object.uipc_sim
         self.uipc_sim = uipc_sim
-        self.isaaclab_rigid_object = isaaclab_rigid_object
+        # wrappers such as `TacExRobot` hold the asset in `articulation`, the type checks need the asset itself
+        self.isaaclab_rigid_object = getattr(isaaclab_rigid_object, "articulation", isaaclab_rigid_object)
         self.rigid_body_id = None
         self._is_initialized = False
         self._vertex_masses: np.ndarray | None = None  # of the soft body, see `compute_reaction_wrench`

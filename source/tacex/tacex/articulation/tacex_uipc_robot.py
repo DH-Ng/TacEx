@@ -5,10 +5,7 @@ Requires ``tacex_uipc``, which is imported lazily: ``tacex`` works without it as
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING
-
-import torch
 
 from .tacex_robot import TacExRobot
 
@@ -78,27 +75,46 @@ class TacExUipcRobot(TacExRobot):
             attachment = obj.carrier_attachment
             if attachment is None and isinstance(obj.constraint, UipcIsaacAttachments):
                 attachment = obj.constraint
-            if attachment is None or attachment.isaaclab_rigid_object is not self:
+            if attachment is None or attachment.isaaclab_rigid_object is not self.articulation:
                 continue
             if obj.is_initialized and attachment.is_initialized:
                 obj.write_default_state_to_sim()
         if self._coupling is not None:
             self._coupling.reset()
 
-    def write_joint_position_to_sim(
-        self,
-        position: torch.Tensor,
-        joint_ids: Sequence[int] | slice | None = None,
-        env_ids: Sequence[int] | slice | None = None,
-    ):
-        """Same as :meth:`Articulation.write_joint_position_to_sim`, also used by ``write_joint_state_to_sim``."""
-        super().write_joint_position_to_sim(position, joint_ids=joint_ids, env_ids=env_ids)
-        if self.cfg.reset_uipc_objects_on_write:
-            self.reset_uipc_objects()
+    """
+    Writers which teleport the robot.
 
-    def write_root_link_pose_to_sim(self, root_pose: torch.Tensor, env_ids: Sequence[int] | None = None):
-        """Same as :meth:`Articulation.write_root_link_pose_to_sim`, also used by the other root pose writers."""
-        super().write_root_link_pose_to_sim(root_pose, env_ids=env_ids)
+    All of them need to be wrapped: inside the articulation they call each other, not the methods of this wrapper.
+    """
+
+    def write_joint_state_to_sim(self, *args, **kwargs):
+        self._write_pose("write_joint_state_to_sim", *args, **kwargs)
+
+    def write_joint_position_to_sim(self, *args, **kwargs):
+        self._write_pose("write_joint_position_to_sim", *args, **kwargs)
+
+    def write_root_state_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_state_to_sim", *args, **kwargs)
+
+    def write_root_com_state_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_com_state_to_sim", *args, **kwargs)
+
+    def write_root_link_state_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_link_state_to_sim", *args, **kwargs)
+
+    def write_root_pose_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_pose_to_sim", *args, **kwargs)
+
+    def write_root_link_pose_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_link_pose_to_sim", *args, **kwargs)
+
+    def write_root_com_pose_to_sim(self, *args, **kwargs):
+        self._write_pose("write_root_com_pose_to_sim", *args, **kwargs)
+
+    def _write_pose(self, writer: str, *args, **kwargs):
+        """Calls the articulation's writer and teleports the UIPC objects along."""
+        getattr(self.articulation, writer)(*args, **kwargs)
         if self.cfg.reset_uipc_objects_on_write:
             self.reset_uipc_objects()
 
@@ -130,7 +146,7 @@ class TacExUipcRobot(TacExRobot):
             uipc_obj = obj_type(obj_cfg)
             # the attachment needs the articulation (see UipcIsaacAttachments._initialize_impl)
             if isinstance(uipc_obj.constraint, UipcIsaacAttachments):
-                uipc_obj.constraint.isaaclab_rigid_object = self
+                uipc_obj.constraint.isaaclab_rigid_object = self.articulation
             elif isinstance(constraint_cfg, UipcIsaacCarrierAttachmentsCfg):
                 self._add_carrier_attachment(constraint_cfg, uipc_obj)
             self._uipc_objects[name] = uipc_obj
@@ -157,5 +173,5 @@ class TacExUipcRobot(TacExRobot):
         from tacex_uipc.objects.constraints.uipc_carrier_attachment import UipcIsaacCarrierAttachments
 
         uipc_obj.uipc_sim.add_pre_setup_callback(
-            lambda: UipcIsaacCarrierAttachments(cfg, uipc_obj, isaaclab_rigid_object=self)
+            lambda: UipcIsaacCarrierAttachments(cfg, uipc_obj, isaaclab_rigid_object=self.articulation)
         )
