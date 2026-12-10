@@ -445,9 +445,12 @@ class UipcIsaacCarrierAttachments:
 
     def _create_animation(self):
         animator = self.uipc_sim.scene.animator()
+        # weak reference: libuipc (C++) keeps the closure alive, a strong `self` would form an uncollectable cycle
+        self_ref = weakref.ref(self)
 
         def animate_carrier(info: Animation.UpdateInfo):
-            if not self._is_initialized:
+            self = self_ref()
+            if self is None or not self._is_initialized:
                 return
             geo = info.geo_slots()[0].geometry()
             view(geo.instances().find(builtin.is_constrained))[0] = 1

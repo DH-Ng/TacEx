@@ -78,10 +78,11 @@ class UipcRigidObjectData:
     ##
 
     default_root_state: torch.Tensor = None
-    """Default root state ``[pos, quat]`` in world frame. Shape is (num_instances, 13).
-    #TODO add , lin_vel, ang_vel
-    The position and quaternion are of the rigid body's actor frame. Meanwhile, the linear and angular velocities are
-    of the center of mass frame.
+    """Default root state ``[pos, quat, lin_vel, ang_vel]`` in world frame. Shape is (num_instances, 13).
+
+    The pose is the pose of the UIPC body frame at spawn, i.e. of the mesh prim, which can be offset from the root
+    prim (whose pose is ``cfg.init_state``). It is the same frame as :attr:`root_pose_w`. The velocity is zero; it
+    refers to the origin of the body frame (see :meth:`UipcRigidObject.write_root_velocity_to_sim`).
     """
 
     ##

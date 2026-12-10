@@ -33,3 +33,11 @@ class UipcRigidObjectCfg(UipcObjectCfg):
         """
 
     constitution_cfg: AffineBodyConstitutionCfg = AffineBodyConstitutionCfg()
+
+    gravity_enabled: bool = True
+    """Whether gravity acts on the body at the start. Can be switched at runtime with
+    :meth:`UipcRigidObject.set_gravity_enabled` (not for kinematic bodies).
+
+    libuipc reads gravity only when the world is initialized. The switch cancels it with an external force instead
+    (``AffineBodyExternalBodyForce``), which is updated every step.
+    """

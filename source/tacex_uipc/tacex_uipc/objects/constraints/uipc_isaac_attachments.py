@@ -458,9 +458,13 @@ class UipcIsaacAttachments(UipcConstraint):
 
     def _create_animation(self):
         animator = self.uipc_object._uipc_sim.scene.animator()
+        # weak reference: libuipc (C++) keeps the closure alive, a strong `self` would form a cycle that Python's gc
+        # cannot break (attachment -> object -> UipcSim -> libuipc scene -> closure -> attachment)
+        self_ref = weakref.ref(self)
 
         def animate_tet(info: Animation.UpdateInfo):  # animation function
-            if not self._is_initialized:
+            self = self_ref()
+            if self is None or not self._is_initialized:
                 return
 
             geo_slots: list[GeometrySlot] = info.geo_slots()

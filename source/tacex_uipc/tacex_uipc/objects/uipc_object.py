@@ -95,6 +95,12 @@ class UipcObjectCfg(AssetBaseCfg):
     )
 
     mass_density: float = 1e3
+    """Density [kg/m^3]. Ignored if :attr:`mass` is set."""
+
+    mass: float | None = None
+    """Total mass [kg]. If set, the (uniform) density is computed from it and the volume of the tet mesh, and
+    :attr:`mass_density` is ignored. Like ``MassPropertiesCfg.mass`` in Isaac Lab. The resolved density is
+    :attr:`UipcObject.mass_density`."""
 
     constraint_cfg: UipcConstraintCfg | None = None
 
@@ -139,7 +145,8 @@ class UipcObject(AssetBase):
 
         prim_paths_expr = self.cfg.prim_path
         print(f"Initializing uipc objects {prim_paths_expr}...")
-        self._prim_view = XFormPrim(prim_paths_expr=prim_paths_expr, name=f"{prim_paths_expr}", usd=False)
+        # usd backend: only the prims are needed, and the fabric backend can fail with an illegal memory access
+        self._prim_view = XFormPrim(prim_paths_expr=prim_paths_expr, name=f"{prim_paths_expr}", usd=True)
         self._prim_view.initialize()
 
         # the isaac mesh that should be used for creating the Tet mesh
@@ -274,6 +281,39 @@ class UipcObject(AssetBase):
         vertex_count = geo_slot.positions().view().shape[0]
 
         return vertex_count
+
+    """
+    Operations.
+    """
+
+    def _resolve_mass_density(self, tet_points: np.ndarray, tet_indices: np.ndarray) -> float:
+        """Density for the UIPC constitution: :attr:`UipcObjectCfg.mass` / mesh volume, or ``cfg.mass_density``.
+
+        Args:
+            tet_points: Vertices as they enter the UIPC mesh (i.e. scaled), shape (N, 3).
+            tet_indices: Tets, shape (M, 4).
+        """
+        if self.cfg.mass is None:
+            self.mass_density = float(self.cfg.mass_density)
+            return self.mass_density
+        p = np.asarray(tet_points, dtype=np.float64)[np.asarray(tet_indices).reshape(-1, 4)]
+        volume = float(np.abs(np.linalg.det(p[:, 1:] - p[:, :1])).sum() / 6.0)
+        if volume <= 0.0:
+            raise ValueError(f"Tet mesh of {self.cfg.prim_path} has no volume, cannot compute the density from its mass.")
+        self.mass_density = self.cfg.mass / volume
+        omni.log.info(
+            f"{self.cfg.prim_path}: mass {self.cfg.mass} kg, tet mesh volume {volume:.3e} m^3"
+            f" -> density {self.mass_density:.1f} kg/m^3"
+        )
+        return self.mass_density
+
+    def ensure_above_ground(self):
+        """Checks that the object is above the ground of the UIPC sim (see :attr:`UipcSimCfg.ground_violation`).
+
+        Called by :class:`UipcSim` before its first step. Teleports via the ``write_*_to_sim`` methods are checked
+        too. Raises a :class:`UipcSimError` or lifts the object, depending on the config.
+        """
+        pass
 
     """
     Internal helper.

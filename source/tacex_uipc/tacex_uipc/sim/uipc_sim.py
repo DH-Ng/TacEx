@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import datetime
 import pathlib
+import time
 from collections.abc import Callable
+from typing import Literal
+
+import numpy as np
 
 import omni.log
 import omni.usd
@@ -37,7 +41,9 @@ class UipcSimCfg:
     simulation mesh wireframe for objects with a separate render mesh).
     """
 
-    dt: float = 0.01
+    dt: float | None = None
+    """Time step [s]. ``None`` (default): the physics time step of the Isaac simulation, which the two-way coupling
+    (:class:`UipcIsaacCoupling`) requires anyway. The resolved value is written back into this config."""
 
     sanity_check_enable: bool = True
     sanity_check_mode: str = "quiet"
@@ -58,8 +64,31 @@ class UipcSimCfg:
     logger_level: str = "Error"
 
     gravity: tuple = (0.0, 0.0, -9.8)
-    ground_height: float = 0.0
+    ground_height: float | None = 0.0
+    """Height of the ground half-plane along :attr:`ground_normal`. ``None``: no ground.
+
+    A vertex below the ground makes libuipc abort the process in the next step (``toi > 0`` assert). Hence, objects are
+    checked when they are placed, see :attr:`ground_violation`.
+    """
     ground_normal: tuple = (0.0, 0.0, 1.0)
+
+    ground_violation: Literal["raise", "lift"] = "raise"
+    """What happens if an object is placed with vertices below the ground (before the first step, and when it is
+    teleported via its ``write_*_to_sim`` methods):
+
+    - ``"raise"``: raise a :class:`UipcSimError` that names the object, its lowest point and the ground height.
+    - ``"lift"``: shift the object along the ground normal onto the ground (at contact distance ``d_hat``) and warn.
+    """
+
+    check_divergence: bool = True
+    """Raise a :class:`UipcSimError` if a step results in non-finite (NaN/inf) positions.
+
+    Note: errors which trip an assert inside libuipc (e.g. a NaN index in the linear system) still abort the process.
+    """
+
+    slow_step_warning_s: float | None = 2.0
+    """Warn (once per 100 steps at most) if a single step takes longer than this [s], which usually means that the
+    Newton solver struggles, e.g. with intersecting or strongly compressed meshes. ``None`` disables it."""
 
     @configclass
     class Newton:
@@ -140,6 +169,10 @@ class UipcSimCfg:
     diff_sim: bool = False
 
 
+class UipcSimError(RuntimeError):
+    """An invalid state of the UIPC simulation, e.g. vertices below the ground or a diverged step."""
+
+
 class UipcSim:
     cfg: UipcSimCfg
 
@@ -177,6 +210,12 @@ class UipcSim:
         self.workspace: str = self._resolve_workspace()
         """Directory of the libuipc workspace files (see :attr:`UipcSimCfg.workspace`)."""
         omni.log.info(f"UIPC workspace: {self.workspace}")
+
+        if self.cfg.dt is None:
+            isaac_sim = sim_utils.SimulationContext.instance()
+            if isaac_sim is None:
+                raise ValueError("UipcSimCfg.dt is None (= physics dt), but there is no SimulationContext. Set dt.")
+            self.cfg.dt = isaac_sim.get_physics_dt()
 
         self.engine: Engine = Engine(backend_name=self.cfg.device, workspace=self.workspace)
         self.world: World = World(self.engine)
@@ -218,9 +257,10 @@ class UipcSim:
         self.scene = Scene(uipc_config)
 
         # create ground
-        ground_obj = self.scene.objects().create("ground")
-        uipc_ground = ground(self.cfg.ground_height, self.cfg.ground_normal)
-        ground_obj.geometries().create(uipc_ground)
+        if self.cfg.ground_height is not None:
+            ground_obj = self.scene.objects().create("ground")
+            uipc_ground = ground(self.cfg.ground_height, self.cfg.ground_normal)
+            ground_obj.geometries().create(uipc_ground)
 
         # set default friction ratio and contact resistance
         self.scene.contact_tabular().default_model(
@@ -241,6 +281,10 @@ class UipcSim:
         # run by `setup_sim` before the world is initialized (see `add_pre_setup_callback`)
         self._pre_setup_callbacks: list[Callable[[], None]] = []
         self._post_step_callbacks: list[Callable[[], None]] = []
+        # surface points read by the divergence check of the last step, reused once by the render update
+        self._step_surface_points = None
+        self._validated = False
+        self._last_slow_step_warning = -1000
 
         self.stage = usdrt.Usd.Stage.Attach(omni.usd.get_context().get_stage_id())
 
@@ -311,10 +355,88 @@ class UipcSim:
             self.isaac_sim.add_physics_callback("uicp_update_render_meshes", self.update_render_meshes)
 
     def step(self, dt=0):
+        if not self._validated:
+            # before the first advance: the objects are initialized now, spawn poses can be checked
+            for obj in self.uipc_objects:
+                obj.ensure_above_ground()
+            self._validated = True
+
+        self._step_surface_points = None
+        start = time.perf_counter()
         self.world.advance()
         self.world.retrieve()
+        duration = time.perf_counter() - start
+
+        frame = self.world.frame()
+        if (
+            self.cfg.slow_step_warning_s is not None
+            and duration > self.cfg.slow_step_warning_s
+            and frame - self._last_slow_step_warning >= 100
+        ):
+            self._last_slow_step_warning = frame
+            omni.log.warn(
+                f"UIPC step {frame} took {duration:.1f} s (> slow_step_warning_s = {self.cfg.slow_step_warning_s} s)."
+                " The Newton solver probably struggles, e.g. with (nearly) intersecting or strongly compressed meshes."
+            )
+        if self.cfg.check_divergence:
+            self._check_finite()
+
         for callback in self._post_step_callbacks:
             callback()
+
+    """
+    Validation.
+    """
+
+    def ground_lift(self, points_w: np.ndarray, name: str) -> np.ndarray | None:
+        """Checks that the points (world frame, shape (N, 3)) are above the ground.
+
+        Returns:
+            ``None`` if they are (or if there is no ground). Otherwise, with :attr:`UipcSimCfg.ground_violation`
+            ``"lift"``, the translation that lifts them onto the ground.
+
+        Raises:
+            UipcSimError: If points are below the ground and ``ground_violation`` is ``"raise"``.
+        """
+        if self.cfg.ground_height is None or len(points_w) == 0:
+            return None
+        normal = np.asarray(self.cfg.ground_normal, dtype=np.float64)
+        normal /= np.linalg.norm(normal)
+        heights = np.asarray(points_w, dtype=np.float64).reshape(-1, 3) @ normal
+        lowest = float(heights.min())
+        if lowest > self.cfg.ground_height:
+            return None
+        message = (
+            f"UIPC object '{name}' has vertices below the ground: lowest point at {lowest:.5f} m, ground at"
+            f" {self.cfg.ground_height:.5f} m (along the normal {tuple(normal.round(3))})."
+        )
+        if self.cfg.ground_violation == "raise":
+            raise UipcSimError(
+                message + " libuipc would abort in the next step. Place the object higher, lower"
+                " `UipcSimCfg.ground_height` or set `UipcSimCfg.ground_violation='lift'`."
+            )
+        shift = (self.cfg.ground_height + self.cfg.contact.d_hat - lowest) * normal
+        omni.log.warn(message + f" Lifted it by {np.linalg.norm(shift):.5f} m.")
+        return shift
+
+    def surface_points(self) -> np.ndarray:
+        """Current surface points of all meshes, in world frame. Shape is (N, 3)."""
+        return self.sio.simplicial_surface(2).positions().view().reshape(-1, 3)
+
+    def _check_finite(self):
+        points = self._step_surface_points = self.surface_points()
+        if np.isfinite(points).all():
+            return
+        names = []
+        for i in range(len(self._surf_vertex_offsets) - 1):
+            part = points[self._surf_vertex_offsets[i] : self._surf_vertex_offsets[i + 1]]
+            if not np.isfinite(part).all():
+                owner = self._fabric_mesh_owners[i] if i < len(self._fabric_mesh_owners) else None
+                names.append(owner.cfg.prim_path if owner is not None else f"mesh {i}")
+        raise UipcSimError(
+            f"UIPC diverged in step {self.world.frame()}: non-finite positions of {names or 'some meshes'}. Usual"
+            " causes: intersecting meshes, too large time steps or forces, or too stiff attachments."
+        )
 
     def reset(self):
         # self.world.recover(0) # go back to frame 0
@@ -328,10 +450,15 @@ class UipcSim:
 
         # short_cut_trans = geo_slot.geometry().transforms().view()
         self.world.retrieve()
+        self._step_surface_points = None
         self.update_render_meshes()
 
     def update_render_meshes(self, dt=0):
-        all_trimesh_points = self.sio.simplicial_surface(2).positions().view().reshape(-1, 3)
+        # reuse the points read by the divergence check of this step (no teleport can happen in between)
+        all_trimesh_points = self._step_surface_points
+        self._step_surface_points = None
+        if all_trimesh_points is None:
+            all_trimesh_points = self.surface_points()
         # triangles = self.sio.simplicial_surface(2).triangles().topo().view()
         for i, fabric_prim in enumerate(self._fabric_meshes):
             trimesh_points = all_trimesh_points[self._surf_vertex_offsets[i] : self._surf_vertex_offsets[i + 1]]

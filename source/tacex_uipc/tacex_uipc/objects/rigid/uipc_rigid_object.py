@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import torch
+import weakref
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -12,13 +13,14 @@ import numpy as np
 
 import warp as wp
 from uipc import (
+    Animation,
     Matrix4x4,
     Quaternion,
     Transform,
     builtin,
     view,
 )
-from uipc.constitution import AffineBodyConstitution
+from uipc.constitution import AffineBodyConstitution, AffineBodyExternalBodyForce
 from uipc.core import (
     AffineBodyStateAccessorFeature,
 )
@@ -92,11 +94,20 @@ class UipcRigidObject(UipcObject):
     """
 
     def reset(self, env_ids: Sequence[int] | None = None):
-        # TODO implement this
+        """Resets internal buffers. The object has none (its data is read from UIPC on access).
+
+        Like Isaac Lab's assets, this does not move the object: use :meth:`write_default_state_to_sim` for that.
+        """
         pass
-        # # resolve all indices
-        # if env_ids is None:
-        #     env_ids = slice(None)
+
+    def write_default_state_to_sim(self):
+        """Teleports the object to :attr:`UipcRigidObjectData.default_root_state` (its spawn pose) with zero velocity.
+
+        Note: the object is teleported, i.e. no collision detection happens. It must not intersect other objects.
+        """
+        default_state = self._data.default_root_state
+        self.write_root_pose_to_sim(default_state[:, :7])
+        self.write_root_velocity_to_sim(default_state[:, 7:])
 
     def write_data_to_sim(self):
         pass
@@ -121,10 +132,77 @@ class UipcRigidObject(UipcObject):
         #     env_ids = slice(None)
         #     physx_env_ids = self._ALL_INDICES
 
+        shift = self._uipc_sim.ground_lift(self._points_w(root_pose[0]), self.cfg.prim_path)
+        if shift is not None:
+            root_pose = root_pose.clone()
+            root_pose[:, :3] += torch.tensor(shift, dtype=root_pose.dtype, device=root_pose.device)
         self._state_accessor.copy_to(self._state_geo)  # Get state data from backend
         pose_matrix = math_utils.make_pose(root_pose[:, :3], math_utils.matrix_from_quat(root_pose[:, 3:]))
         view(self._state_geo.transforms())[:, :] = pose_matrix.cpu()
         self._write_state()
+
+    def ensure_above_ground(self):
+        self._state_accessor.copy_to(self._state_geo)
+        transform = np.asarray(view(self._state_geo.transforms())[0], dtype=np.float64)
+        points_w = self._local_points() @ transform[:3, :3].T + transform[:3, 3]
+        shift = self._uipc_sim.ground_lift(points_w, self.cfg.prim_path)
+        if shift is not None:  # only returned with ground_violation="lift"
+            pos = torch.tensor(transform[:3, 3] + shift, dtype=torch.float32)
+            quat = math_utils.quat_from_matrix(torch.tensor(transform[:3, :3], dtype=torch.float32))
+            self.write_root_pose_to_sim(torch.cat((pos, quat))[None])
+
+    @property
+    def gravity_enabled(self) -> bool:
+        """Whether gravity acts on the body (see :meth:`set_gravity_enabled`)."""
+        return self._gravity_enabled
+
+    def set_gravity_enabled(self, enabled: bool):
+        """Switches gravity on or off for this body, from the next UIPC step on.
+
+        Off, an external force cancels the gravity force exactly (same 12D force as libuipc's gravity, including the
+        affine part of a body frame which is not at the center of mass). Velocities are not changed.
+
+        Raises:
+            ValueError: For kinematic bodies.
+        """
+        if self._gravity_compensation is None:
+            raise ValueError(f"Gravity cannot be switched for the kinematic body {self.cfg.prim_path}.")
+        self._gravity_enabled = bool(enabled)
+
+    def _compute_gravity_compensation(self, uipc_mesh) -> np.ndarray:
+        """The 12D force ``-G`` that cancels gravity, built like libuipc builds the gravity force ``G`` of an ABD body:
+        ``[m g, g_x m x_bar, g_y m x_bar, g_z m x_bar]`` (``m x_bar``: first mass moment in the body frame)."""
+        mass = float(np.asarray(uipc_mesh.meta().find(builtin.abd_mass).view()).ravel()[0])
+        mass_x_bar = np.asarray(uipc_mesh.meta().find(builtin.abd_mass_x_bar).view(), dtype=np.float64).ravel()
+        gravity = np.asarray(self._uipc_sim.cfg.gravity, dtype=np.float64)
+        force = np.concatenate((mass * gravity, gravity[0] * mass_x_bar, gravity[1] * mass_x_bar, gravity[2] * mass_x_bar))
+        return -force
+
+    def _animate_gravity(self, info: Animation.UpdateInfo):
+        """Animator callback: writes the gravity compensation (enabled if gravity is off) before every step."""
+        enabled = 0 if self._gravity_enabled else 1
+        for geo_slot in info.geo_slots():
+            geo = geo_slot.geometry()
+            view(geo.instances().find("external_force"))[:] = self._gravity_compensation.reshape(-1, 1)
+            view(geo.instances().find("external_force/is_constrained"))[:] = enabled
+
+    def _spawn_uipc_scene_object(self, obj, uipc_mesh):
+        geo_slot = super()._spawn_uipc_scene_object(obj, uipc_mesh)
+        if self._gravity_compensation is not None:
+            # weak: libuipc (C++) keeps the callback alive, a bound method would keep this object (and UipcSim) alive
+            animate = weakref.WeakMethod(self._animate_gravity)
+            self._uipc_sim.scene.animator().insert(obj, lambda info: (m := animate()) is not None and m(info))
+        return geo_slot
+
+    def _local_points(self) -> np.ndarray:
+        """Vertices of the simulation mesh in the body frame. Shape is (N, 3)."""
+        return np.asarray(self.uipc_meshes[0].positions().view(), dtype=np.float64).reshape(-1, 3)
+
+    def _points_w(self, root_pose: torch.Tensor) -> np.ndarray:
+        """Vertices of the simulation mesh in world frame for the body pose ``root_pose`` (pos, quat (w, x, y, z))."""
+        pose = root_pose.detach().to("cpu", torch.float64)
+        rot = math_utils.matrix_from_quat(pose[3:7]).numpy()
+        return self._local_points() @ rot.T + pose[:3].numpy()
 
     def write_root_velocity_to_sim(self, root_velocity: torch.Tensor, env_ids: Sequence[int] | None = None):
         """Sets the velocity of the UIPC rigid body into the UIPC simulation.
@@ -233,6 +311,10 @@ class UipcRigidObject(UipcObject):
         body_tf = np.array(tf_world).T.copy()
         body_tf[:3, :3] /= scale[None, :]
         trans_view[0] = body_tf
+        # initial body pose: the body frame is the frame of the mesh prim, which can be offset from the root prim
+        # (= the frame of `cfg.init_state`) -> used as default root state, so that resets restore the spawn pose
+        body_tf_t = torch.tensor(body_tf, dtype=torch.float32)
+        self._init_body_pose = torch.cat((body_tf_t[:3, 3], math_utils.quat_from_matrix(body_tf_t[:3, :3])))
 
         # uipc_mesh = self.uipc_meshes[0] #todo code properly cloned envs (i.e. for instanced objects?)
 
@@ -240,13 +322,19 @@ class UipcRigidObject(UipcObject):
         stiffness = self.cfg.constitution_cfg.m_kappa
         constitution = AffineBodyConstitution()
         constitution.apply_to(
-            uipc_mesh, stiffness * MPa, mass_density=self.cfg.mass_density
+            uipc_mesh, stiffness * MPa, mass_density=self._resolve_mass_density(tet_points, tet_indices)
         )
 
         if self.cfg.constitution_cfg.kinematic:
             # make ABD body kinematic
             is_fixed_attr = uipc_mesh.instances().find(builtin.is_fixed)
             view(is_fixed_attr)[0] = 1
+            self._gravity_compensation = None
+        else:
+            # gravity switch: an external force which cancels gravity, enabled while gravity is "off"
+            AffineBodyExternalBodyForce().apply_to(uipc_mesh, np.zeros(12))
+            self._gravity_compensation = self._compute_gravity_compensation(uipc_mesh)
+        self._gravity_enabled = self.cfg.gravity_enabled
 
         # apply the default contact model to the base mesh
         default_element = self._uipc_sim.scene.contact_tabular().default_element()
@@ -310,16 +398,9 @@ class UipcRigidObject(UipcObject):
         """Post processing of configuration parameters."""
         # default state
 
-        # note: we cast to tuple to avoid torch/numpy type mismatch.
-        default_root_state = (
-            tuple(self.cfg.init_state.pos)
-            + tuple(self.cfg.init_state.rot)
-            # + tuple(self.cfg.init_state.lin_vel)
-            # + tuple(self.cfg.init_state.ang_vel)
-        )
-        default_root_state = torch.tensor(
-            default_root_state, dtype=torch.float, device=self.device
-        )
+        # `root_pose_w` is the pose of the uipc body frame (= mesh prim frame), not of the root prim
+        # -> use the body pose at spawn (prim spawned at `cfg.init_state`) instead of `cfg.init_state` directly
+        default_root_state = torch.cat((self._init_body_pose, torch.zeros(6))).to(self.device)  # zero velocity
         self._data.default_root_state = default_root_state.repeat(self.num_instances, 1)
 
     """

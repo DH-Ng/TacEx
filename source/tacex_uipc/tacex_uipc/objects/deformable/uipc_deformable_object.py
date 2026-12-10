@@ -168,7 +168,15 @@ class UipcDeformableObject(UipcObject):
             nodal_pos: Nodal positions in simulation world frame. Shape is (num_instances, num_vertices, 3).
             env_ids: Ignored (single instance only).
         """
+        shift = self._uipc_sim.ground_lift(nodal_pos.detach().reshape(-1, 3).cpu().numpy(), self.cfg.prim_path)
+        if shift is not None:
+            nodal_pos = nodal_pos + torch.tensor(shift, dtype=nodal_pos.dtype, device=nodal_pos.device)
         self._write_vertex_attribute(builtin.position, nodal_pos)
+
+    def ensure_above_ground(self):
+        nodal_pos = np.array(self._sim_nodal_positions_w())
+        if self._uipc_sim.ground_lift(nodal_pos, self.cfg.prim_path) is not None:  # only returns with "lift"
+            self.write_nodal_pos_to_sim(torch.tensor(nodal_pos, dtype=torch.float32)[None])
 
     def write_nodal_velocity_to_sim(self, nodal_vel: torch.Tensor, env_ids: Sequence[int] | None = None):
         """Set the nodal velocities of the simulation mesh into the UIPC simulation.
@@ -310,7 +318,9 @@ class UipcDeformableObject(UipcObject):
         moduli = ElasticModuli.youngs_poisson(youngs * MPa, poisson)
 
         constitution = StableNeoHookean()
-        constitution.apply_to(uipc_mesh, moduli, mass_density=self.cfg.mass_density)
+        constitution.apply_to(
+            uipc_mesh, moduli, mass_density=self._resolve_mass_density(tet_points_world, tet_indices)
+        )
 
         # apply the default contact model to the base mesh
         default_element = self._uipc_sim.scene.contact_tabular().default_element()

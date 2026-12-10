@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+import weakref
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -396,7 +397,13 @@ class UipcRobot:
         joint = self._articulation.joints[i]
         state_name, aim_name = ("distance", "aim_distance") if joint.prismatic else ("angle", "aim_angle")
 
+        # weak: libuipc (C++) keeps the closure alive, a strong `self` would form an uncollectable cycle
+        self_ref = weakref.ref(self)
+
         def animate(info: Animation.UpdateInfo):
+            self = self_ref()
+            if self is None:
+                return
             edges = info.geo_slots()[0].geometry().edges()
             max_step = self._max_velocity[i] * self.uipc_sim.cfg.dt
             # a compliant drive has to keep its error under load: limit the speed of the aim instead of the joint
