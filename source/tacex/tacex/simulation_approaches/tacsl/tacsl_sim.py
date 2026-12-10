@@ -470,6 +470,8 @@ class _TacSLForceField(VisuoTactileSensor):
         self._contact_object_body_view = None
         self._contact_object_sdf_view = None
         self._tactile_visualizer = None
+        # TacSL's debug visualization checks it to update the buffers itself, which the GelSight sensor does here
+        self._is_initialized = False
         self.num_tactile_points = 0
         self.shear_to_grid = None  # (2, 2): shear in the tactile frame -> along the (rows, cols) grid axes
 
