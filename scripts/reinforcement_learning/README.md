@@ -1,15 +1,16 @@
 # Reinforcement Learning Scripts
 
-TacEx includes some RL environments for learning polices which leverage Tactile Sensing.
-Some of the included environments are:
-- ball_rolling
--
--
+`train.py` and `play.py` run Isaac Lab's unified RL entrypoints with the TacEx tasks registered. Pick the library with
+`--rl_library` (`rsl_rl`, `skrl` or `rl_games`):
 
-You can list all TacEx environments with:
 ```bash
-# Assuming you are in the TacEx root directory
-isaaclab.sh -p scripts/reinforcement_learning/list_envs.py
+# from the TacEx root directory
+python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
+python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 16 --viz kit
 ```
-> `isaaclab.sh` is the script file in the Isaac Lab repository.
-> If you installed Isaac Lab in a conda env just use `python`.
+
+List all TacEx environments with:
+
+```bash
+python scripts/reinforcement_learning/list_envs.py
+```

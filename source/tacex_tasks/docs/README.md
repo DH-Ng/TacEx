@@ -9,64 +9,61 @@ List all registered environments with
 isaaclab -p ./scripts/reinforcement_learning/list_envs.py
 ```
 
-and train one with the scripts in `scripts/reinforcement_learning` (`rl_games`, `rsl_rl` or `skrl`, depending on which
-agent configs the environment registers):
+and train one with `scripts/reinforcement_learning/train.py`, picking an RL library (`rl_games`, `rsl_rl` or `skrl`) for
+which the environment registers an agent config:
 
 ```bash
-isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Tactile-RGB-v0 --num_envs 512 --enable_cameras
+python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048
 ```
 
-Run the commands from the root of the repository. Environments with camera-based tactile sensors need
-`--enable_cameras`.
+Run the commands from the root of the repository.
 
 ## Environments
 
 | Package | Task IDs | Agents |
 | --- | --- | --- |
-| `ball_rolling_privileged` | `TacEx-Ball-Rolling-Privileged-*` | rsl_rl, skrl |
-| `ball_rolling_tactile` | `TacEx-Ball-Rolling-Tactile-*`, `TacEx-Ball-Rolling-Taxim-Fots-v0` | skrl |
+| `reaching` | `TacEx-Reach-Franka-Direct-v0` | rl_games, rsl_rl, skrl |
+
+The `factory` package below is the Isaac Lab 2.x implementation. It is kept as a reference and is **not registered** on
+Isaac Lab 3.0.
+
+| Package | Task IDs | Agents |
+| --- | --- | --- |
 | `factory` | `TacEx-Factory-<Task>-Direct-v0`, `TacEx-Factory-<Task>-Direct-IK-JointControl-v0` | rl_games |
 | `factory/tactile_obs` | [see below](#factory-tasks-with-tactile-observations) | rl_games |
 | `factory/marker_motion` | `TacEx-Factory-PegInsert-Direct-Tactile-Marker[-Play]-v0` | rl_games |
 | `factory/uipc_env` | `TacEx-Factory-Uipc-PegInsert-Direct-v0` | rl_games |
-| `pole_balancing` | `TacEx-Pole-Balancing-Base-v0` | skrl |
-| `reaching` | `TacEx-Reach-Franka-Direct-v0`, `TacEx-Reach-Franka-Direct-No-Vel-v0` | rl_games, rsl_rl, skrl |
 
 For `factory`, `<Task>` is `PegInsert`, `GearMesh` or `NutThread`.
-
-The `*-Uipc-*` environments simulate the gelpad with UIPC. `TacEx-Ball-Rolling-Tactile-RGB-Uipc-v0` is only registered
-if its UIPC imports succeed.
 
 ## Structure
 
 Each task package holds its environments, their configs (`configclass`) and its agent configs:
 
 ```tree
-tacex_tasks/ball_rolling_tactile/
-├── __init__.py                  # <- registers the environments
-├── agents                       # <- learning agent configurations
-├── ball_rolling_depth.py        # <- environment and its config
-├── ball_rolling_tactile_rgb.py
-├── ...
-└── docs                         # <- task description
+tacex_tasks/reaching/
+├── __init__.py                 # <- registers the environments
+├── agents                      # <- learning agent configurations
+├── franka_reach_env.py         # <- environment
+└── franka_reach_env_cfg.py     # <- environment config
 ```
 
 Environments are registered in the `__init__.py` of their package:
 
 ```python
 gym.register(
-    id="TacEx-Ball-Rolling-Tactile-RGB-v0",
-    entry_point=f"{__name__}.ball_rolling_tactile_rgb:BallRollingTactileRGBEnv",
+    id="TacEx-Reach-Franka-Direct-v0",
+    entry_point=f"{__name__}.franka_reach_env:ReachEnv",
     disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": BallRollingTactileRGBCfg,
-        "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_tactile_rgb_cfg.yaml",
-        "skrl_sac_cfg_entry_point": f"{agents.__name__}:skrl_sac_cfg.yaml",
+        "env_cfg_entry_point": f"{__name__}.franka_reach_env_cfg:ReachEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaReachPPORunnerCfg",
     },
 )
 ```
 
-Sub-packages are imported automatically, so a new package only needs an `__init__.py` with its registrations.
+Sub-packages are imported automatically, so a new package only needs an `__init__.py` with its registrations. Configs are
+loaded before the simulation app starts, so keep them in a separate module that does not import `pxr` or `omni`.
 
 ## Factory tasks with tactile observations
 
