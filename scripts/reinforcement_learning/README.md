@@ -5,12 +5,12 @@
 
 ```bash
 # from the TacEx root directory
-python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
-python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 16 --viz kit
+uv run --extra isaacsim python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
+uv run --extra isaacsim python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 16 --viz kit
 ```
 
 List all TacEx environments with:
 
 ```bash
-python scripts/reinforcement_learning/list_envs.py
+uv run --extra isaacsim python scripts/reinforcement_learning/list_envs.py
 ```

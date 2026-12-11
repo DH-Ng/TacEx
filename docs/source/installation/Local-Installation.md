@@ -1,81 +1,40 @@
-If you have a working Isaac Lab environment, you can directly [install TacEx](Local-Installation#installing-tacex).\
-Otherwise, **you need to install Isaac Sim 5.1 and Isaac Lab 2.3.2**.
-Below is a quick summary, but here is the [full installation guide](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html).
-
-<details>
-<summary>Quick summary for installing Isaac Sim 5.1.0 and Isaac Lab 2.3.2 for Ubuntu 24.04</summary>
-
-> [!note]
-> To install Isaac Sim for Ubuntu 20.04 follow the [binary installation guide](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/binaries_installation.html).
-
-### Isaac Sim - Linux pip Installation
-
-```bash
-# create virtual environment
-conda create -n env_isaaclab python=3.11
-conda activate env_isaaclab
-# install cuda-enabled pytorch
-pip install -U torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
-pip install --upgrade pip
-# install isaac sim packages
-pip install "isaacsim[all,extscache]==5.1.0" --extra-index-url https://pypi.nvidia.com
-```
-
-> verify that the Isaac Sim installation works by calling `isaacsim` in the terminal
-
-### Isaac Lab
-
-```bash
-# install dependencies via apt (Ubuntu)
-sudo apt install cmake build-essential
-git clone https://github.com/isaac-sim/IsaacLab
-cd IsaacLab
-# use Isaac Lab version 2.3.2
-git checkout v2.3.2
-# activate the Isaac Sim python env
-conda activate env_isaaclab
-# install isaaclab extensions (with --editable flag)
-./isaaclab.sh --install # or "./isaaclab.sh -i"
-```
-
-To verify the Isaac Lab installation run
-
-```bash
-conda activate env_isaaclab
-python scripts/reinforcement_learning/rsl_rl/train.py --task=Isaac-Ant-v0 --headless
-```
-
-</details>
+This branch targets **Isaac Lab 3.0** (Isaac Sim 6.2, Python 3.12) and uses [uv](https://docs.astral.sh/uv/) for the setup.
+TacEx is a uv project that sits next to an Isaac Lab 3.0 checkout, so `uv run` handles the environment for you.
 
 # Installing TacEx [Core]
 
-**0.** If you haven't already done so, clone the repository and its submodules:
+**0.** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and the build tools, then clone Isaac Lab 3.0 and TacEx next to each other:
 
 ```bash
+sudo apt install cmake build-essential
+git clone https://github.com/isaac-sim/IsaacLab IsaacLab-3.0
+git -C IsaacLab-3.0 checkout <Isaac Lab 3.0 branch/tag>
 git clone --recurse-submodules https://github.com/DH-Ng/TacEx.git
 cd TacEx
 ```
 
-**1.** Install the core packages of TacEx
-```bash
-# activate Isaac Env
-conda activate env_isaaclab
-# Script will pip install core TacEx packages with --editable flag)
-./tacex.sh -i
-```
+> TacEx expects Isaac Lab at `../IsaacLab-3.0`. If it lives elsewhere, change the `isaaclab-dev` path in `[tool.uv.sources]` of `pyproject.toml`.
 
-> You can install the extensions one by one via e.g. `python -m pip install -e source/tacex_uipc`
+**1.** Create the environment (Isaac Lab, Isaac Sim and the core TacEx packages `tacex`, `tacex_assets`, `tacex_tasks`):
+```bash
+uv sync --extra isaacsim
+```
+This is optional, because `uv run --extra isaacsim ...` syncs automatically. The environment is created in `TacEx/.venv`.
 
 **2.** Verify that TacEx works by running an example:
 
 ```bash
-python ./scripts/demos/tactile_sim_approaches/check_taxim_sim.py --debug_vis
+uv run --extra isaacsim python scripts/demos/tactile_sim_approaches/run_taxim_sim.py --viz kit
 ```
 
 And here is an RL example:
 ```bash
-python ./scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
+uv run --extra isaacsim python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
 ```
+
+> The first start of Kit in a new environment takes a few minutes (RTX shader compilation).
+> `tacex_uipc` is not ported to Isaac Lab 3.0 yet, so it is not part of this install.
+> The `[tool.uv]` settings in `pyproject.toml` mirror Isaac Lab's. Update them when you switch Isaac Lab versions.
 
 # Installing TacEx [UIPC]
 The `tacex_uipc` package is responsible for the [UIPC](https://spirimirror.github.io/libuipc-doc/) simulation in TacEx.

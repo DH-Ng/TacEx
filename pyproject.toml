@@ -1,3 +1,75 @@
+# uv project for running TacEx on Isaac Lab 3.0: `uv run python scripts/...` from this directory.
+# Isaac Lab is expected at ../IsaacLab-3.0 (change the path in [tool.uv.sources] if it lives elsewhere).
+# The uv settings below mirror IsaacLab's pyproject.toml ([tool.uv]); keep them in sync when updating Isaac Lab.
+[project]
+name = "tacex-dev"
+version = "0.1.0"
+description = "TacEx development environment (Isaac Lab 3.0)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "isaaclab-dev",
+    "tacex",
+    "tacex-assets",
+    "tacex-tasks",
+]
+
+[project.optional-dependencies]
+# Kit / Isaac Sim runtime, needed for PhysX and --viz kit
+isaacsim = ["isaaclab-dev[isaacsim]"]
+
+[tool.uv]
+package = false
+index-strategy = "unsafe-best-match"
+prerelease = "allow"
+python-preference = "only-managed"
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+override-dependencies = [
+    "numpy>=2",
+    "mujoco~=3.12.0",
+    "mujoco-warp~=3.12.0",
+    "newton[sim]==1.6.1",
+    "newton-usd-schemas>=0.5.0",
+    "usd-exchange==3.0.1",
+    "usd-optimize~=1.3.1",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "fsspec>=2026.6.0",
+    "packaging>=20,<27",
+    "urllib3>=2.8.0",
+]
+
+[tool.uv.extra-build-variables]
+egl-probe = { CMAKE_POLICY_VERSION_MINIMUM = "3.5" }
+
+[[tool.uv.index]]
+url = "https://pypi.nvidia.com"
+explicit = false
+
+[[tool.uv.index]]
+name = "pypi-public"
+url = "https://pypi.org/simple"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+isaaclab-dev = { path = "../IsaacLab-3.0", editable = true }
+tacex = { path = "source/tacex", editable = true }
+tacex-assets = { path = "source/tacex_assets", editable = true }
+tacex-tasks = { path = "source/tacex_tasks", editable = true }
+omniverseclient = { index = "pypi-public" }
+ovphysx = { index = "pypi-public" }
+ovrtx = { index = "pypi-public" }
+ovstage = { index = "pypi-public" }
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
 [tool.ruff]
 
 line-length = 120
