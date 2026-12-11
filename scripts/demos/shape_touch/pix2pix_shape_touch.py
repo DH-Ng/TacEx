@@ -66,7 +66,7 @@ from isaaclab.sim import PhysxCfg, RenderCfg, SimulationCfg
 from isaaclab.utils import configclass
 
 from tacex import GelSightSensor, TacExRobot, TacExRobotCfg
-from tacex.simulation_approaches.pix2pix import Pix2PixSimulatorCfg
+from tacex.simulation_approaches.experimental.pix2pix import Pix2PixSimulatorCfg
 
 from tacex_assets import TACEX_ASSETS_DATA_DIR
 from tacex_assets.robots.franka.franka_gsmini_single_rigid import (
@@ -325,7 +325,7 @@ class ShapeTouchEnv(DirectRLEnv):
         marker_cfg.prim_path = "/Visuals/FrameTransformer"
         ee_frame_cfg = FrameTransformerCfg(
             prim_path="/World/envs/env_.*/Robot/panda_link0",
-            debug_vis=True,
+            debug_vis=False,  # the sensor camera would render the markers
             visualizer_cfg=marker_cfg,
             target_frames=[
                 FrameTransformerCfg.FrameCfg(

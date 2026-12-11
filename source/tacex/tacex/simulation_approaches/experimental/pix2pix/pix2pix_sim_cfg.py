@@ -1,6 +1,6 @@
 from isaaclab.utils import configclass
 
-from ..gelsight_simulator_cfg import GelSightSimulatorCfg
+from ...gelsight_simulator_cfg import GelSightSimulatorCfg
 from .pix2pix_sim import Pix2PixSimulator
 
 
