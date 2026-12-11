@@ -15,21 +15,22 @@ class BallRollingEnv(DirectRLEnv):
     cfg: BallRollingEnvCfg
 
     def __init__(self, cfg: BallRollingEnvCfg, render_mode: str | None = None, **kwargs):
-        # the run scripts swap these out in the env cfg, the scene creates them
-        cfg.scene.robot = cfg.robot
-        cfg.scene.ball = cfg.ball
-        cfg.scene.gsmini = cfg.gsmini
+        self._add_to_scene_cfg(cfg)
         super().__init__(cfg, render_mode, **kwargs)
 
-        self._robot: TacExRobot = self.scene["robot"]
-        self.object: RigidObject = self.scene["ball"]
-        self.gsmini: GelSightSensor = self.scene["gsmini"]
+        # one entry per robot, each with its own ball and sensor
+        self.robots: list[TacExRobot] = []
+        self.objects: list[RigidObject] = []
+        self.sensors: dict[str, GelSightSensor] = {}
+        for name, (robot, ball, sensor) in self._scene_names().items():
+            self.robots.append(self.scene[robot])
+            self.objects.append(self.scene[ball])
+            self.sensors[name] = self.scene[sensor]
 
         # ee orientation should always be (1,0,0,0), i.e. (x,y,z,w)
         self._ee_target_quat = torch.tensor([1, 0, 0, 0], device=self.device, dtype=torch.float32).repeat(
             self.num_envs, 1
         )
-        self._ee_target_pos = torch.zeros((self.num_envs, 3), device=self.device)
 
         # Define goals for the end effector of the franka arm by adding offsets to the current ball position
         # (for moving ee and ball in a specific pattern)
@@ -71,26 +72,39 @@ class BallRollingEnv(DirectRLEnv):
         # add handle for debug visualization (this is set to a valid handle inside set_debug_vis)
         self.set_debug_vis(self.cfg.debug_vis)
 
+    def _add_to_scene_cfg(self, cfg: BallRollingEnvCfg):
+        """Adds the robot, ball and sensor to the scene cfg (the run scripts swap these out in the env cfg)."""
+        cfg.scene.robot = cfg.robot
+        cfg.scene.ball = cfg.ball
+        cfg.scene.gsmini = cfg.gsmini
+
+    def _scene_names(self) -> dict[str, tuple[str, str, str]]:
+        """Scene names of (robot, ball, sensor) per sensor name."""
+        return {"gsmini": ("robot", "ball", "gsmini")}
+
     # MARK: pre-physics step calls
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        # update movement pattern according to the ball position
-        ball_pos = self.object.data.root_link_pos_w.torch - self.scene.env_origins
         # change goal
         if self.step_count % self.num_step_goal_change == 0:
             self.current_goal_idx = (self.current_goal_idx + 1) % len(self.pattern_offsets)
-        self._ee_target_pos[:] = ball_pos + self.pattern_offsets[self.current_goal_idx]
+        offset = self.pattern_offsets[self.current_goal_idx].repeat(self.num_envs, 1)
+        # the same noise for all robots, so that they do the same motion
+        if self.cfg.randomize_motion:
+            offset[:, :2] += sample_uniform(-0.002, 0.002, (self.num_envs, 2), self.device)
 
-        # add some randomization for diverse tactile signals
-        self._ee_target_pos[:, :2] += sample_uniform(-0.002, 0.002, (self.num_envs, 2), self.device)
-        self._robot.set_ee_pose_target(self._ee_target_pos, self._ee_target_quat)
+        # update movement pattern according to the ball position
+        for robot, ball in zip(self.robots, self.objects):
+            ball_pos = ball.data.root_link_pos_w.torch - robot.data.root_link_pos_w.torch
+            robot.set_ee_pose_target(ball_pos + offset, self._ee_target_quat)
 
     def _apply_action(self):
         # IK is applied by the robot in write_data_to_sim; here only the hand rotation test needs custom joint targets
         if self.current_goal_idx == 3 or self.current_goal_idx == 4:
-            joint_pos_des = self._robot.compute_ik_joint_targets()
-            joint_pos_des[:, 6] = -joint_pos_des[:, 6]  # joint with id 6 = hand
-            self._robot.set_joint_position_target_index(target=joint_pos_des, joint_ids=self._robot.ik_joint_ids)
+            for robot in self.robots:
+                joint_pos_des = robot.compute_ik_joint_targets()
+                joint_pos_des[:, 6] = -joint_pos_des[:, 6]  # joint with id 6 = hand
+                robot.set_joint_position_target_index(target=joint_pos_des, joint_ids=robot.ik_joint_ids)
 
         self.step_count += 1
 
@@ -107,18 +121,19 @@ class BallRollingEnv(DirectRLEnv):
     def _reset_idx(self, env_ids: torch.Tensor | None):
         super()._reset_idx(env_ids)
 
-        obj_pose = self.object.data.default_root_pose.torch[env_ids].clone()
-        obj_pose[:, :3] += self.scene.env_origins[env_ids]
-        self.object.write_root_pose_to_sim_index(root_pose=obj_pose, env_ids=env_ids)
-        self.object.write_root_velocity_to_sim_index(
-            root_velocity=self.object.data.default_root_vel.torch[env_ids].clone(), env_ids=env_ids
-        )
+        for robot, ball in zip(self.robots, self.objects):
+            obj_pose = ball.data.default_root_pose.torch[env_ids].clone()
+            obj_pose[:, :3] += self.scene.env_origins[env_ids]
+            ball.write_root_pose_to_sim_index(root_pose=obj_pose, env_ids=env_ids)
+            ball.write_root_velocity_to_sim_index(
+                root_velocity=ball.data.default_root_vel.torch[env_ids].clone(), env_ids=env_ids
+            )
 
-        # reset robot state
-        joint_pos = self._robot.data.default_joint_pos.torch[env_ids].clone()
-        self._robot.set_joint_position_target_index(target=joint_pos, env_ids=env_ids)
-        self._robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
-        self._robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(joint_pos), env_ids=env_ids)
+            # reset robot state
+            joint_pos = robot.data.default_joint_pos.torch[env_ids].clone()
+            robot.set_joint_position_target_index(target=joint_pos, env_ids=env_ids)
+            robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
+            robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(joint_pos), env_ids=env_ids)
 
         # reset goal
         self.current_goal_idx = 0

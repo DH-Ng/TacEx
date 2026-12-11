@@ -171,6 +171,9 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
 
     obj_pos_randomization_range = [-0.15, 0.15]
 
+    randomize_motion = False
+    """Adds noise to the end effector target in every step, for more diverse tactile signals."""
+
     # some filler values, needed for DirectRLEnv
     episode_length_s = 0
     action_space = 0

@@ -14,6 +14,7 @@ from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
 from isaaclab.utils import configclass
 
 from tacex import GelSightSensor, TacExUipcRobot
+
 from tacex_uipc.objects import UipcRigidObject
 from tacex_uipc.objects.constraints.uipc_carrier_attachment import UipcIsaacCarrierAttachmentsCfg
 

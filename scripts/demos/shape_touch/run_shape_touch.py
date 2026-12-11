@@ -369,7 +369,7 @@ class ShapeTouchEnv(DirectRLEnv):
         marker_cfg.prim_path = "/Visuals/FrameTransformer"
         ee_frame_cfg = FrameTransformerCfg(
             prim_path="/World/envs/env_.*/Robot/panda_link0",
-            debug_vis=True,
+            debug_vis=False,  # the sensor camera would render the markers
             visualizer_cfg=marker_cfg,
             target_frames=[
                 FrameTransformerCfg.FrameCfg(

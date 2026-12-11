@@ -218,7 +218,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
                     # rot=(0.0, 0.92388, -0.38268, 0.0) # values for the robot used here
                 ),
                 target_frames=[FrameTransformerCfg.FrameCfg(prim_path="/World/envs/env_.*/ball")],
-                debug_vis=True,
+                debug_vis=False,  # the sensor camera would render the markers
                 visualizer_cfg=marker_cfg,
             ),
         ),

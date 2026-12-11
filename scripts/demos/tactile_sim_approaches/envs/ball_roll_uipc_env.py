@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import isaaclab.sim as sim_utils
-from isaaclab.utils.math import sample_uniform
 import torch
+
+import isaaclab.sim as sim_utils
 from isaaclab.assets import RigidObject
 from isaaclab.markers.config import FRAME_MARKER_CFG
 from isaaclab.sensors import FrameTransformer, FrameTransformerCfg, OffsetCfg
+from isaaclab.utils.math import sample_uniform
+
 from tacex import GelSightSensor, TacExUipcRobot
+
 from tacex_uipc import (
     UipcRLEnv,
 )

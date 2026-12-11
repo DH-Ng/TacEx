@@ -1,14 +1,14 @@
 import datetime
 import json
+import numpy as np
+import psutil
 import time
+import torch
 import traceback
 from pathlib import Path
 
 import carb
-import numpy as np
-import psutil
 import pynvml
-import torch
 from envs.ball_roll_base_env import BallRollingEnv
 from envs.ball_roll_base_env_cfg import BallRollingEnvCfg
 
@@ -57,11 +57,14 @@ def _get_utilization_percentages(reset: bool = False, max_values: list[float] = 
 
 def run_simulator(env: BallRollingEnv, simulation_app):
     """Runs the simulation loop."""
+    # the UIPC envs have a single sensor, `gsmini`
+    sensors = getattr(env, "sensors", None) or {"gsmini": env.gsmini}
 
     # we directly turn on debug_vis for convenience
-    if env.cfg.gsmini.debug_vis:
-        for data_type in env.cfg.gsmini.data_types:
-            env.gsmini._prim_view.prims[0].GetAttribute(f"debug_{data_type}").Set(True)
+    for sensor in sensors.values():
+        if sensor.cfg.debug_vis:
+            for data_type in sensor.cfg.data_types:
+                sensor._prim_view.prims[0].GetAttribute(f"debug_{data_type}").Set(True)
 
     # for time measurements
     timestamp = f"{datetime.datetime.now():%Y-%m-%d-%H_%M_%S}"
@@ -69,7 +72,13 @@ def run_simulator(env: BallRollingEnv, simulation_app):
     file_name = str(output_dir) + f"/envs_{env.num_envs}_{timestamp}.txt"
 
     frame_times_physics = []
-    frame_times_tactile = []
+    frame_times_tactile = {name: [] for name in sensors}
+
+    def tactile_report() -> str:
+        return "".join(
+            f"Avg tactile_sim time per env ({name}):    {np.mean(np.array(times) / env.num_envs):8.4f}ms\n"
+            for name, times in frame_times_tactile.items()
+        )
 
     save_after_num_resets = 10
     current_num_resets = 0
@@ -99,9 +108,7 @@ def run_simulator(env: BallRollingEnv, simulation_app):
                 print(
                     f"Avg physics_sim time per env:    {np.mean(np.array(frame_times_physics) / env.num_envs):8.4f}ms"
                 )
-                print(
-                    f"Avg tactile_sim time per env:    {np.mean(np.array(frame_times_tactile) / env.num_envs):8.4f}ms"
-                )
+                print(tactile_report(), end="")
                 print(
                     f"| CPU:{system_utilization_analytics[0]}% | "
                     f"RAM:{system_utilization_analytics[1]}% | "
@@ -116,9 +123,10 @@ def run_simulator(env: BallRollingEnv, simulation_app):
                     print("Writing performance data into ", file_name)
                     print("*" * 15)
                     with open(file_name, "a+") as f:
-                        f.write("Sensor Config: \n")
-                        f.write(json.dumps(env.cfg.gsmini.to_dict(), indent=2))
-                        f.write("\n")
+                        for name, sensor in sensors.items():
+                            f.write(f"Sensor Config ({name}): \n")
+                            f.write(json.dumps(sensor.cfg.to_dict(), indent=2, default=str))
+                            f.write("\n")
                         f.write("GPU Info: \n")
                         f.write(f"Name: {pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0))} \n")
                         f.write(f"Driver: {pynvml.nvmlSystemGetDriverVersion()} \n")
@@ -134,10 +142,7 @@ def run_simulator(env: BallRollingEnv, simulation_app):
                             "Avg physics_sim time for one frame per env:   "
                             f" {np.mean(np.array(frame_times_physics) / env.num_envs):8.4f}ms \n"
                         )
-                        f.write(
-                            "Avg tactile_sim time for one frame per env:   "
-                            f" {np.mean(np.array(frame_times_tactile) / env.num_envs):8.4f}ms \n"
-                        )
+                        f.write(tactile_report())
                         f.write("\n")
                         f.write(
                             f"| CPU:{system_utilization_analytics[0]}% | "
@@ -147,7 +152,6 @@ def run_simulator(env: BallRollingEnv, simulation_app):
                         )
                         f.write("\n")
                     frame_times_physics = []
-                    frame_times_tactile = []
                     break
             current_num_resets += 1
 
@@ -164,17 +168,19 @@ def run_simulator(env: BallRollingEnv, simulation_app):
         physics_end = time.time()
 
         # update sensors
-        tactile_sim_start = time.time()
-        env.gsmini.update(dt=env.physics_dt, force_recompute=True)
-        # tactile_rgb = env.gsmini.data.output["tactile_rgb"]
-        tactile_sim_end = time.time()
+        tactile_times = {}
+        for name, sensor in sensors.items():
+            tactile_sim_start = time.time()
+            sensor.update(dt=env.physics_dt, force_recompute=True)
+            # tactile_rgb = sensor.data.output["tactile_rgb"]
+            tactile_times[name] = 1000 * (time.time() - tactile_sim_start)
 
-        # - add frame times, if sensor was in contact
+        # - add frame times, if a sensor was in contact
         # todo currently assumed that every env was in contact. Need to filter out the envs where no contact
-        (contact_idx,) = torch.where(env.gsmini._indentation_depth > 0)
-        if contact_idx.shape[0] != 0:
+        if any(torch.any(sensor._indentation_depth > 0) for sensor in sensors.values()):
             frame_times_physics.append(1000 * (physics_end - physics_start))
-            frame_times_tactile.append(1000 * (tactile_sim_end - tactile_sim_start))
+            for name, tactile_time in tactile_times.items():
+                frame_times_tactile[name].append(tactile_time)
     env.close()
 
     pynvml.nvmlShutdown()

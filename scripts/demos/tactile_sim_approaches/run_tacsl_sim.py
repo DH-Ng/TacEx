@@ -13,8 +13,13 @@ parser.add_argument("--sys", type=bool, default=True, help="If system utilizatio
 parser.add_argument(
     "--debug_vis",
     default=True,
-    action="store_true",
+    action=argparse.BooleanOptionalAction,
     help="If tactile images should shown in Isaac.",
+)
+parser.add_argument(
+    "--randomize",
+    action="store_true",
+    help="Randomize the end effector motion and the sensor outputs (image/marker augmentation, latency).",
 )
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -28,18 +33,18 @@ simulation_app = app_launcher.app
 
 import datetime
 import json
+import numpy as np
+import psutil
 import time
+import torch
 import traceback
 from pathlib import Path
 
 import carb
-import numpy as np
-import psutil
 import pynvml
-import torch
-
-from envs.ball_roll_tacsl_env import BallRollingTacSLEnv
 from envs.ball_roll_base_env_cfg import BallRollingEnvCfg
+from envs.ball_roll_tacsl_env import BallRollingTacSLEnv
+from envs.randomization import randomize_sensor_cfg
 from envs.sensor_configs import TACSL_CFG
 from envs.utils import run_simulator
 
@@ -54,6 +59,9 @@ def main():
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     env_cfg.gsmini.debug_vis = args_cli.debug_vis
+    env_cfg.randomize_motion = args_cli.randomize
+    if args_cli.randomize:
+        env_cfg.gsmini = randomize_sensor_cfg(env_cfg.gsmini)
 
     env = BallRollingTacSLEnv(env_cfg)
 

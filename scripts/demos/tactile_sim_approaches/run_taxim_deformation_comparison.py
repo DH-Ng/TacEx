@@ -47,6 +47,11 @@ parser.add_argument(
     "--num_frames", type=int, default=None, help="stop after this many frames (headless default: one press per shape)"
 )
 parser.add_argument("--output_dir", type=str, default=None, help="save video and images (headless default: outputs/)")
+parser.add_argument(
+    "--randomize",
+    action="store_true",
+    help="Random position, rotation and depth for every automatic press (the same for both models).",
+)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
@@ -56,17 +61,21 @@ simulation_app = app_launcher.app
 
 """Rest everything follows."""
 
+import numpy as np
+import torch
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
-import isaaclab.sim as sim_utils
-import numpy as np
-import torch
-from isaaclab.sim.views import XformPrimView
+from isaaclab_physx.renderers.isaac_rtx_renderer_cfg import IsaacRtxRendererGlobalSettingsCfg
+from isaaclab_physx.renderers.isaac_rtx_renderer_utils import apply_isaac_rtx_global_settings
 from pxr import Gf, Sdf, UsdGeom, Vt
+
+import isaaclab.sim as sim_utils
+
 from tacex import GelSightSensor
+
 from tacex_assets import TACEX_ASSETS_DATA_DIR
 from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
 
@@ -83,6 +92,8 @@ GEL_MESH_STRIDE = 2
 """Only every n-th pixel of the height map is a vertex of the deforming plane."""
 GEL_MESH_MARGIN_MM = 0.03
 """The deformed plane is pushed this far out of the gel where it touches, so that the indenter does not poke through."""
+VIEWPORT_PARTITION = "viewport_only"
+"""RTX scene partition of the visualization planes: the viewport camera is in it, the sensor cameras are not."""
 DEFAULT_SHAPES = ["obj_11_sphere", "obj_07_cross_lines", "obj_09_dots", "obj_18_wave1", "obj_02_hexagon"]
 
 
@@ -91,22 +102,20 @@ class ComparisonScene:
 
     def __init__(self, shapes: list[str], device: str):
         self.device = device
-        # poses are written to Fabric, which the viewport and the sensor cameras render from (USD writes are not
-        # picked up reliably by the viewport)
         self.sim = sim_utils.SimulationContext(
             sim_utils.SimulationCfg(
                 dt=0.01,
                 device=device,
-                use_fabric=True,
-                render=sim_utils.RenderCfg(enable_translucency=True),
             )
         )
+        # for the translucent planes
+        apply_isaac_rtx_global_settings(IsaacRtxRendererGlobalSettingsCfg(enable_translucency=True))
+        self.stage = sim_utils.get_current_stage()
         self.sim.set_camera_view((0.0, -0.12, 0.08), (0.0, 0.0, 0.025))
         light = sim_utils.DomeLightCfg(intensity=2000.0)
         light.func("/World/light", light)
 
         self.origins = [np.array([(i - 0.5) * SPACING_M, 0.0, 0.0]) for i in range(len(MODELS))]
-        self.shapes = []
         for model, origin in zip(MODELS, self.origins):
             sim_utils.create_prim(f"/World/{model}", "Xform", translation=tuple(origin))
             sim_utils.create_prim(f"/World/{model}/Sensor", "Xform")
@@ -143,7 +152,7 @@ class ComparisonScene:
             self.sensors.append(GelSightSensor(cfg))
         self.sim.reset()
 
-        self.views = [{name: self._view(f"/World/{model}/{name}") for name in shapes} for model in MODELS]
+        self.shapes = shapes
         cfg = self.sensors[0].cfg
         self.gel_distance_mm = cfg.get_gel_surface_to_camera_distance_m() * 1000.0
         self.camera_offset_m = np.array(cfg.sensor_camera_cfg.camera_pos_offset)
@@ -182,14 +191,20 @@ class ComparisonScene:
                     visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color, opacity=opacity),
                 )
                 cfg.func(f"/World/{model}/{name}", cfg, translation=tuple(position))
-                # keep the planes out of the sensor camera images
-                primvars = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath(f"/World/{model}/{name}"))
-                primvars.CreatePrimvar("invisibleToSecondaryRays", Sdf.ValueTypeNames.Bool).Set(True)
-                primvars.CreatePrimvar("doNotCastShadows", Sdf.ValueTypeNames.Bool).Set(True)
-        self.depth_plane_views = [self._view(f"/World/{model}/max_depth") for model in MODELS]
+                self._hide_from_sensors(stage.GetPrimAtPath(f"/World/{model}/{name}"))
+        viewport_camera = stage.GetPrimAtPath("/OmniverseKit_Persp")
+        if viewport_camera:
+            viewport_camera.CreateAttribute("omni:scenePartition", Sdf.ValueTypeNames.Token).Set(VIEWPORT_PARTITION)
         self._surface_z = surface_z
         self._plane_thickness = thickness
         self._visible_shape = None
+
+    @staticmethod
+    def _hide_from_sensors(prim):
+        """Keeps a visualization prim out of the sensor camera images."""
+        primvars = UsdGeom.PrimvarsAPI(prim)
+        primvars.CreatePrimvar("omni:scenePartition", Sdf.ValueTypeNames.Token).Set(VIEWPORT_PARTITION)
+        primvars.CreatePrimvar("doNotCastShadows", Sdf.ValueTypeNames.Bool).Set(True)
 
     def _add_labels(self):
         """Labels left of the gels in the viewport, which tell which deformation model each sensor uses."""
@@ -227,9 +242,7 @@ class ComparisonScene:
         material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.2, 0.5, 1.0), opacity=0.5)
         material.func(f"/World/Looks/gel_{model}", material)
         sim_utils.bind_visual_material(path, f"/World/Looks/gel_{model}")
-        primvars = UsdGeom.PrimvarsAPI(mesh.GetPrim())
-        primvars.CreatePrimvar("invisibleToSecondaryRays", Sdf.ValueTypeNames.Bool).Set(True)
-        primvars.CreatePrimvar("doNotCastShadows", Sdf.ValueTypeNames.Bool).Set(True)
+        self._hide_from_sensors(mesh.GetPrim())
         # vertex positions in m: x along the columns, y along the rows of the height map
         pixel_m = GEL_MESH_STRIDE / GEL_PIXELS_PER_MM / 1000.0
         grid_y, grid_x = np.mgrid[0:rows, 0:cols]
@@ -246,20 +259,13 @@ class ComparisonScene:
         points = np.concatenate([self._grid_xy, heights[:, None]], axis=1).astype(np.float32)
         mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(points))
 
-    def _view(self, path: str) -> XformPrimView:
-        return XformPrimView(path, device=self.device, validate_xform_ops=False, sync_usd_on_fabric_write=True)
-
     def _show_only(self, shape: str):
         """Hides all other shapes; moving them away is not always picked up by the viewport."""
         if shape == self._visible_shape:
             return
-        import omni.usd
-        from pxr import UsdGeom
-
-        stage = omni.usd.get_context().get_stage()
         for model in MODELS:
-            for name in self.views[0]:
-                imageable = UsdGeom.Imageable(stage.GetPrimAtPath(f"/World/{model}/{name}"))
+            for name in self.shapes:
+                imageable = UsdGeom.Imageable(self.stage.GetPrimAtPath(f"/World/{model}/{name}"))
                 imageable.MakeVisible() if name == shape else imageable.MakeInvisible()
         self._visible_shape = shape
 
@@ -277,25 +283,21 @@ class ComparisonScene:
         Returns per model the ``object`` height map, deformed ``gel`` (both mm) and the ``image`` (BGR).
         """
         self._show_only(shape)
-        orientation = torch.tensor([[1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=self.device)
-        for view, origin in zip(self.depth_plane_views, self.origins):
-            z = self._surface_z - max(depth_mm, 0.0) / 1000.0 - self._plane_thickness / 2
-            position = origin + np.array([self.camera_offset_m[0], self.camera_offset_m[1], z])
-            view.set_world_poses(torch.tensor(position, dtype=torch.float32, device=self.device)[None], orientation)
-        for views, origin in zip(self.views, self.origins):
-            for name, view in views.items():
+        # positions are relative to /World/{model}, i.e. to the sensor
+        plane_z = self._surface_z - max(depth_mm, 0.0) / 1000.0 - self._plane_thickness / 2
+        # the shapes point to +z with their origin at the tip: rotate by 180 deg about x, then yaw about z
+        half = np.deg2rad(yaw_deg) / 2.0
+        # camera frame (x, y, distance) -> sensor frame, which is axis aligned with it
+        camera_mm = np.array([offset_mm[0], offset_mm[1], self.gel_distance_mm - depth_mm])
+        for model in MODELS:
+            plane_position = np.array([self.camera_offset_m[0], self.camera_offset_m[1], plane_z])
+            self._set_pose(f"/World/{model}/max_depth", plane_position, (0.0, 0.0, 0.0, 1.0))
+            for name in self.shapes:
                 if name == shape:
-                    # camera frame (x, y, distance) -> sensor frame, which is axis aligned with it
-                    camera_mm = np.array([offset_mm[0], offset_mm[1], self.gel_distance_mm - depth_mm])
-                    position = origin + camera_mm / 1000.0 + self.camera_offset_m
+                    position = camera_mm / 1000.0 + self.camera_offset_m
                 else:
-                    position = origin + np.array([0.0, 0.0, PARK_Z])
-                position = torch.tensor(position, dtype=torch.float32, device=self.device)[None]
-                # the shapes point to +z with their origin at the tip: rotate by 180 deg about x, then yaw about z
-                half = np.deg2rad(yaw_deg) / 2.0
-                orientation = torch.tensor([[0.0, np.cos(half), np.sin(half), 0.0]], dtype=torch.float32)
-                orientation = orientation.to(self.device)
-                view.set_world_poses(position, orientation)
+                    position = np.array([0.0, 0.0, PARK_Z])
+                self._set_pose(f"/World/{model}/{name}", position, (np.cos(half), np.sin(half), 0.0, 0.0))
         for _ in range(2):
             self.sim.render()
 
@@ -316,11 +318,16 @@ class ComparisonScene:
             self.sim.render()
         return results
 
+    def _set_pose(self, path: str, position: np.ndarray, orientation: tuple[float, float, float, float]):
+        """Sets the pose of a prim in the frame of its parent. ``orientation`` is (x, y, z, w)."""
+        prim = self.stage.GetPrimAtPath(path)
+        prim.GetAttribute("xformOp:translate").Set(Gf.Vec3d(*map(float, position)))
+        x, y, z, w = map(float, orientation)
+        orient = prim.GetAttribute("xformOp:orient")
+        orient.Set(type(orient.Get())(w, x, y, z))
+
     def close(self):
-        # otherwise Isaac Lab keeps rendering once the timeline is stopped and closing the app never returns
-        self.sim._disable_app_control_on_stop_handle = True
         self.sim.stop()
-        self.sim.clear_all_callbacks()
         self.sim.clear_instance()
 
 
@@ -428,6 +435,10 @@ class Controls:
     y_mm: float = 0.0
     depth_mm: float = 0.0
     yaw_deg: float = 0.0
+    randomize: bool = False
+    """Draws a new offset, rotation and depth for every automatic press."""
+    _press: tuple[float, float, float, float] | None = None
+    """(x_mm, y_mm, yaw_deg, depth scale) of the current press."""
 
     @property
     def shape(self) -> str:
@@ -437,6 +448,7 @@ class Controls:
         """Shows another shape; its automatic press starts from the beginning."""
         self.shape_index = index % len(self.shapes)
         self.phase = 0
+        self._press = None
 
     def animate(self):
         """Pose of the current frame of the automatic press: down and up again while drifting sideways."""
@@ -445,6 +457,13 @@ class Controls:
         self.x_mm = 2.0 * float(np.sin(2 * np.pi * progress))
         self.y_mm = 1.0 * float(np.sin(np.pi * progress))
         self.yaw_deg = 0.0
+        if self.randomize:
+            if self._press is None:
+                self._press = tuple(np.random.uniform([-3.0, -2.0, -180.0, 0.5], [3.0, 2.0, 180.0, 1.0]).tolist())
+            x_mm, y_mm, self.yaw_deg, depth_scale = self._press
+            self.x_mm += x_mm
+            self.y_mm += y_mm
+            self.depth_mm = -0.1 + (self.depth_mm + 0.1) * depth_scale
 
     def advance(self):
         """Next frame of the automatic press, then the next shape."""
@@ -565,6 +584,7 @@ def main():
         args_cli.sheet_length_mm,
         args_cli.sheet_bending_mm,
         args_cli.contact_scale,
+        randomize=args_cli.randomize,
     )
     output_dir = args_cli.output_dir or ("outputs/demos/taxim_deformation" if headless else None)
     num_frames = args_cli.num_frames
@@ -620,11 +640,9 @@ if __name__ == "__main__":
         print(traceback.format_exc(), flush=True)
         raise
     finally:
-        # an error leaves the simulation open, which would keep closing the app from returning
+        # an error leaves the simulation open
         sim = sim_utils.SimulationContext.instance()
         if sim is not None:
-            sim._disable_app_control_on_stop_handle = True
             sim.stop()
-            sim.clear_all_callbacks()
             sim.clear_instance()
         simulation_app.close()

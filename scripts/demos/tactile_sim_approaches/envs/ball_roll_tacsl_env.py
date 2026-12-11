@@ -16,7 +16,7 @@ class BallRollingTacSLEnv(BallRollingEnv):
     def _setup_scene(self):
         super()._setup_scene()
         # physics has not started yet, so every (cloned) env's ball can still be changed
-        for mesh_prim in sim_utils.find_matching_prims("/World/envs/env_.*/ball/mesh"):
+        for mesh_prim in sim_utils.find_matching_prims("/World/envs/env_.*/ball.*/mesh"):
             schemas.define_mesh_collision_properties(
                 mesh_prim.GetPath().pathString, sim_utils.SDFMeshPropertiesCfg(sdf_resolution=256)
             )
