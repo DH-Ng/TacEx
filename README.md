@@ -69,6 +69,16 @@ Let's work together to advance tactile sensing in robotics!!!
 }
 ```
 
+## License
+
+TacEx is released under the [MIT License](LICENSE), except where a folder or file header states otherwise:
+
+- [`scripts/surface_reconstruction`](scripts/surface_reconstruction/LICENSE): GPL-3.0-only
+- [`simulation_approaches/fem_based/sim`](source/tacex/tacex/simulation_approaches/fem_based/sim/LICENSE): Apache-2.0
+- [`simulation_approaches/gpu_taxim/sim`](source/tacex/tacex/simulation_approaches/gpu_taxim/sim/LICENSE): MIT, Copyright (c) CMURoboTouch
+- [`simulation_approaches/pix2pix/pytorch_cyclegan_and_pix2pix`](source/tacex/tacex/simulation_approaches/pix2pix/pytorch_cyclegan_and_pix2pix/LICENSE): see its license file
+- Files with their own license header (e.g. BSD-3-Clause code from Isaac Lab) keep that license
+
 ## Acknowledgements
 
 TacEx is built upon code from
