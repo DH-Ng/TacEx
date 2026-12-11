@@ -17,6 +17,7 @@ from isaaclab.sim.views import FrameView
 from .gelsight_sensor_data import GelSightSensorData
 from .latency import FrameDelayBuffer
 from .simulation_approaches.gelsight_simulator import GelSightSimulator
+from .utils.tactile_viewer_panel import TactileViewerPanel
 
 # from torchvision.transforms import v2
 
@@ -636,6 +637,8 @@ class GelSightSensor(SensorBase):
         if not self._debug_vis_is_initialized:
             return
 
+        self._log_debug_images_to_viewers()
+
         import omni.ui  # only available with the Kit GUI
 
         # Update the GUI windows
@@ -761,6 +764,19 @@ class GelSightSensor(SensorBase):
 
         for simulator in self._simulators_with_requested_outputs():
             simulator._debug_vis_callback(event)
+
+    def _log_debug_images_to_viewers(self):
+        """Shows `tactile_rgb` in viewers with image support (Newton GL), see :class:`TactileViewerPanel`."""
+        if "tactile_rgb" not in self.cfg.data_types:
+            return
+        for visualizer in sim_utils.SimulationContext.instance().visualizers:
+            viewer = getattr(visualizer, "_viewer", None)
+            if not hasattr(viewer, "log_image"):
+                continue
+            # one panel per viewer, shared by all sensors
+            if not hasattr(viewer, "_tactile_panel"):
+                viewer._tactile_panel = TactileViewerPanel(viewer)
+            viewer._tactile_panel.update(self)
 
     """
     Private Helper methods

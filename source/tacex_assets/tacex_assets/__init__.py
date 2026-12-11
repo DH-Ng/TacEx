@@ -25,4 +25,5 @@ TACEX_ASSETS_METADATA = toml.load(os.path.join(TACEX_ASSETS_EXT_DIR, "config", "
 __version__ = TACEX_ASSETS_METADATA["package"]["version"]
 
 from .robots import *  # noqa: F403
-from .sensors import *  # noqa: F403
+# Sensor configs are not imported here: they need a running Kit app, while task configs, which import this package,
+# are loaded before it starts. Use `tacex_assets.sensors`.
