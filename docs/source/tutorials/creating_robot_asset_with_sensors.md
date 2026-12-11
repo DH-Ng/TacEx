@@ -28,10 +28,19 @@ First, open the Isaac GUI.
 >[!NOTE]
 > We use different bodies for gelpad and sensor case to set different physics properties.
 
+>[!IMPORTANT]
+> Every joint needs the parent body (closer to the robot base) as `physics:body0` and the child as `physics:body1`:
+> case -> body0 = robot link, body1 = case; gelpad -> body0 = case, body1 = gelpad. The same holds for extra frames
+> such as a `TCP`. In the GUI, select the parent first and then the child when creating the joint.
+> PhysX also accepts reversed joints, but Newton (e.g. `--vis newton`) fails with
+> `ValueError: Reversed joints are not supported`.
+> To fix an existing joint, swap `Body 0` and `Body 1` and also swap `localPos0`/`localRot0` with
+> `localPos1`/`localRot1`.
+
 ## Create Robot with PhysX rigid body gelpad
 - select the gelpad XForm and set its variant `physics` to `physx_rigid`. This adds the rigid body, the collider and the
   compliant contact material.
-- attach gelpad to sensor case via fixed joint (select Xform of gelpad_left and then of gelsight_mini_case-> right click -> Create -> Physics -> Joint -> Fixed Joint )
+- attach gelpad to sensor case via fixed joint (select Xform of gelsight_mini_case_left and then of gelpad_left -> right click -> Create -> Physics -> Joint -> Fixed Joint )
 - rename the joint to something like `FixedJointCaseLeft` to make it unique
 
 Press play to check that it works as intended, i.e. Robot moves a little bit and the gelpads move accordingly.
