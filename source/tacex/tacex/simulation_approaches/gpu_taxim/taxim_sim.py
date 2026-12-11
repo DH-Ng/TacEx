@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
-import omni.usd
 import torchvision.transforms.functional as F
 
 from ...gelsight_sensor import GelSightSensor
+from ...tactile_output import TactileOutput
+from ...utils.debug_vis import to_rgba
 from ..gelsight_simulator import GelSightSimulator
 from .sim import Taxim
 
@@ -185,7 +186,7 @@ class TaximSimulator(GelSightSimulator):
         return self._pool_rest_img, self.randomized_parameters["background_index"]
 
     def get_output_shape(self, data_type: str) -> tuple[int, ...]:
-        if data_type != "tactile_rgb":
+        if data_type != TactileOutput.TACTILE_RGB:
             return super().get_output_shape(data_type)
         return (self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0], 3)
 
@@ -211,7 +212,7 @@ class TaximSimulator(GelSightSimulator):
 
         Images have the shape (num_envs, height, width, channels).
         """
-        height_map = self.sensor._data.output["height_map"]
+        height_map = self.sensor._data.output[TactileOutput.HEIGHT_MAP]
 
         # up/downscale height map if camera res different than tactile img res
         if (height_map.shape[1], height_map.shape[2]) != (self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0]):
@@ -230,14 +231,14 @@ class TaximSimulator(GelSightSimulator):
         #         orig_hm_fmt=False,
         #     ).movedim(1, 3) #*255).type(torch.uint8)
 
-        out = self._output_buffers["tactile_rgb"]
+        out = self._output_buffers[TactileOutput.TACTILE_RGB]
         self._apply_background_randomization()
         out[:] = self._render(height_map[:], self.sensor._indentation_depth, self._deformation_parameters()).to(
             out.device
         )
 
     def compute_indentation_depth(self):
-        height_map = self.sensor._data.output["height_map"]
+        height_map = self.sensor._data.output[TactileOutput.HEIGHT_MAP]
         # for old height map
         # min_distance_obj = height_map.amin((1, 2))
         # # smallest distance between object and sensor case
@@ -263,78 +264,18 @@ class TaximSimulator(GelSightSimulator):
         self.randomize(env_ids)
         self._apply_background_randomization()
 
-        out = self._output_buffers.get("tactile_rgb")
+        out = self._output_buffers.get(TactileOutput.TACTILE_RGB)
         if out is not None:
             if self._background_pool is not None and isinstance(env_ids, torch.Tensor):
                 env_ids = env_ids.cpu()  # Taxim can run on another device than the sensor
             rest_img = self._rest_img[0] if self._background_pool is None else self._rest_img[env_ids]
             out[env_ids] = rest_img.to(out.device)
 
-    def _set_debug_vis_impl(self, debug_vis: bool):
-        """Creates an USD attribute for the sensor asset, which can visualize the tactile image.
-
-        Select the GelSight sensor case whose output you want to see in the Isaac Sim GUI,
-        i.e. the `gelsight_mini_case` Xform (not the mesh!).
-        Scroll down in the properties panel to "Raw Usd Properties" and click "Extra Properties".
-        There is an attribute called "show_tactile_image".
-        Toggle it on to show the sensor output in the GUI.
-
-        If only optical simulation is used, then only an optical img is displayed.
-        If only the marker simulatios is used, then only an image displaying the marker positions is displayed.
-        If both, optical and marker simulation, are used, then two windows will be shown.
-        """
-        # NOTE: parent only deals with callbacks. not their visibility
-        if debug_vis:
-            if not hasattr(self, "_debug_windows"):
-                # dict of windows that show the simulated tactile images, if the attribute of the sensor asset is turned on
-                self._debug_windows = {}
-                self._debug_img_providers = {}
-                # todo check if we can make implementation more efficient than dict of dicts
-                if "tactile_rgb" in self.sensor.cfg.data_types:
-                    self._debug_windows = {}
-                    self._debug_img_providers = {}
-        else:
-            pass
-
     def _debug_vis_callback(self, event):
-        if self.sensor._prim_view is None:
+        if self.sensor.prim_view is None:
             return
-
-        # Update the GUI windows
-        for i, prim in enumerate(self.sensor.prim_view.prims):
-            if "tactile_rgb" in self.sensor.cfg.data_types:
-                show_img = prim.GetAttribute("debug_tactile_rgb").Get()
-                if show_img:
-                    if str(i) not in self._debug_windows:
-                        # create a window
-                        window = omni.ui.Window(
-                            self.sensor._prim_view.prim_paths[i] + "/taxim_rgb",
-                            height=self.cfg.tactile_img_res[1],
-                            width=self.cfg.tactile_img_res[0],
-                        )
-                        self._debug_windows[str(i)] = window
-                        # create image provider
-                        self._debug_img_providers[str(i)] = (
-                            omni.ui.ByteImageProvider()
-                        )  # default format omni.ui.TextureFormat.RGBA8_UNORM
-
-                    frame = self.sensor.data.output["tactile_rgb"][i].cpu().numpy()  # * 255
-                    # frame = cv2.normalize(frame, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_32F)
-                    # frame = frame.astype(np.uint8)
-
-                    # update image of the debug window
-                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2RGBA)  # cv.COLOR_BGR2RGBA) COLOR_RGB2RGBA
-                    height, width, channels = frame.shape
-
-                    with self._debug_windows[str(i)].frame:
-                        # self._img_providers[str(i)].set_data_array(frame, [width, height, channels]) #method signature: (numpy.ndarray[numpy.uint8], (width, height))
-                        self._debug_img_providers[str(i)].set_bytes_data(
-                            frame.flatten().data, [width, height]
-                        )  # method signature: (numpy.ndarray[numpy.uint8], (width, height))
-                        omni.ui.ImageWithProvider(
-                            self._debug_img_providers[str(i)]
-                        )  # , fill_policy=omni.ui.IwpFillPolicy.IWP_PRESERVE_ASPECT_FIT -> fill_policy by default: specifying the width and height of the item causes the image to be scaled to that size
-                elif str(i) in self._debug_windows:
-                    # remove window/img_provider from dictionary and destroy them
-                    self._debug_windows.pop(str(i)).destroy()
-                    self._debug_img_providers.pop(str(i)).destroy()
+        self._debug_windows.update(
+            self.sensor.prim_view,
+            TactileOutput.TACTILE_RGB,
+            lambda i: to_rgba(self.sensor.data.output[TactileOutput.TACTILE_RGB][i]),
+        )

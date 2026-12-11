@@ -7,6 +7,8 @@ import torch
 import cv2
 import warp as wp
 
+from ..tactile_output import TactileOutput
+
 
 class TactileViewerPanel:
     """Shows the `tactile_rgb` output of GelSight sensors in the Newton GL viewer.
@@ -26,7 +28,8 @@ class TactileViewerPanel:
 
     def update(self, sensor):
         """Has to be called by every sensor once per rendered frame."""
-        name = sensor.cfg.prim_path.rsplit("/", 1)[-1]
+        # with the parent's name: sensors of different robots can have the same prim name
+        name = "/".join(sensor.cfg.prim_path.split("/")[-2:])
         self.sensors[name] = sensor
         # the images of all sensors are logged together, so only one of them has to do it
         if name != min(self.sensors):
@@ -36,8 +39,12 @@ class TactileViewerPanel:
             env_ids = self._enabled_env_ids(sensor)
             if not env_ids:
                 continue
-            batch = sensor.data.output["tactile_rgb"][env_ids].cpu().numpy().copy()
-            side = f" {name.rsplit('_', 1)[-1]}" if len(self.sensors) > 1 else ""
+            batch = sensor.data.output[TactileOutput.TACTILE_RGB][env_ids].cpu().numpy().copy()
+            side = ""
+            if len(self.sensors) > 1:
+                # the part of the name which differs: the sensor (e.g. left/right) or else the robot
+                part = 1 if len({n.split("/")[1] for n in self.sensors}) > 1 else 0
+                side = f" {name.split('/')[part].rsplit('_', 1)[-1]}"
             for env_id, image in zip(env_ids, batch):
                 self._draw_label(image, f"env {env_id}{side}")
             images.extend(batch)

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import cv2
 import math
-import numpy as np
 import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ...tactile_output import TactileOutput
+from ...utils.debug_vis import to_rgba
 from ..gelsight_simulator import GelSightSimulator
 
 if TYPE_CHECKING:
@@ -40,7 +40,6 @@ class ContactSimulator(GelSightSimulator):
     def __init__(self, sensor: GelSightSensor, cfg: ContactSimulatorCfg):
         super().__init__(sensor=sensor, cfg=cfg)
         # (data_type, env id) -> (window, image provider)
-        self._debug_windows = {}
 
     def _initialize_impl(self):
         self._num_envs = self.sensor._num_envs
@@ -53,7 +52,7 @@ class ContactSimulator(GelSightSimulator):
             self._init_surface_model()
 
     def _init_surface_model(self):
-        if "tactile_rgb" not in self.sensor.cfg.data_types or self.sensor.optical_simulator is None:
+        if TactileOutput.TACTILE_RGB not in self.sensor.cfg.data_types or self.sensor.optical_simulator is None:
             raise ValueError("surface_model_path requires an optical simulator and 'tactile_rgb' in data_types.")
         try:
             from gelsight.utilities.reconstruction import Reconstruction3D
@@ -61,7 +60,7 @@ class ContactSimulator(GelSightSimulator):
             raise ImportError(
                 "surface_model_path requires the `gelsight` package of gsrobotics (pip install -e <gsrobotics>)."
             ) from error
-        height, width = self.sensor.optical_simulator.get_output_shape("tactile_rgb")[:2]
+        height, width = self.sensor.optical_simulator.get_output_shape(TactileOutput.TACTILE_RGB)[:2]
         camera_cfg = self.sensor.cfg.sensor_camera_cfg
         self._reconstruction = Reconstruction3D(
             width,
@@ -78,7 +77,7 @@ class ContactSimulator(GelSightSimulator):
         self._backgrounds, self._background_gradients = (torch.cat(tensors) for tensors in zip(*batches, strict=True))
 
     def get_output_shape(self, data_type: str) -> tuple[int, ...]:
-        if data_type not in ("contact_depth", "contact_mask"):
+        if data_type not in (TactileOutput.CONTACT_DEPTH, TactileOutput.CONTACT_MASK):
             return super().get_output_shape(data_type)
         if self._reconstruction is not None:
             return self._reconstruction.image_shape[:2]
@@ -97,7 +96,7 @@ class ContactSimulator(GelSightSimulator):
     def _estimate_contacts(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Contact depths and masks (N, H, W) estimated from the tactile images, in batches of envs."""
         thresholds = self._parameter("threshold_mm", self.cfg.threshold_mm).to(self._reconstruction.device)
-        images = self.sensor._data.output["tactile_rgb"]
+        images = self.sensor._clean_buffer(TactileOutput.TACTILE_RGB)
         index = self.sensor.optical_simulator.no_contact_images()[1].to(self._reconstruction.device)
         outputs = []
         for start in range(0, self._num_envs, self.cfg.surface_batch_size):
@@ -120,7 +119,7 @@ class ContactSimulator(GelSightSimulator):
             name in self.randomized_parameters for name in ("shift_x_px", "shift_y_px", "rotation_deg", "scale")
         )
         if self._reconstruction is None:
-            height = self.sensor._data.output["height_map"].to(self._device)
+            height = self.sensor._data.output[TactileOutput.HEIGHT_MAP].to(self._device)
             offset = self._parameter("gel_offset_mm", 0.0)[:, None, None]
             # the height map is 0 where there is nothing beyond the nominal gel surface: no offset there
             depth = torch.where(height < 0, offset - height, 0.0).clamp(min=0.0)
@@ -135,10 +134,10 @@ class ContactSimulator(GelSightSimulator):
         if self.cfg.dropout_prob > 0:
             contact &= (torch.rand(self._num_envs, device=self._device) >= self.cfg.dropout_prob)[:, None, None]
 
-        out = self._output_buffers.get("contact_mask")
+        out = self._output_buffers.get(TactileOutput.CONTACT_MASK)
         if out is not None:
             out[:] = contact.to(out.device)
-        out = self._output_buffers.get("contact_depth")
+        out = self._output_buffers.get(TactileOutput.CONTACT_DEPTH)
         if out is not None:
             depth = depth * self._parameter("gain", 1.0)[:, None, None]
             if self.cfg.noise_std_mm > 0:
@@ -165,39 +164,14 @@ class ContactSimulator(GelSightSimulator):
             index = slice(None) if env_ids is None else torch.as_tensor(env_ids, device=out.device)
             out[index] = 0.0
 
-    def _set_debug_vis_impl(self, debug_vis: bool):
-        if not debug_vis:
-            for window, provider in self._debug_windows.values():
-                window.destroy()
-                provider.destroy()
-            self._debug_windows = {}
-
     def _debug_vis_callback(self, event):
         if self.sensor.prim_view is None:
             return
-        import omni.ui
-
-        max_values = {"contact_depth": self.cfg.debug_vis_max_depth_mm, "contact_mask": 1.0}
-        for i, prim in enumerate(self.sensor.prim_view.prims):
-            for data_type in self._output_buffers:
-                key = (data_type, i)
-                attr = prim.GetAttribute(f"debug_{data_type}")
-                if attr and attr.Get():
-                    # the sensor's output, i.e. including latency
-                    image = self.sensor._data.output[data_type][i] / max_values[data_type]
-                    gray = (image.clamp(0.0, 1.0) * 255).to(torch.uint8).cpu().numpy()
-                    frame = cv2.cvtColor(np.ascontiguousarray(gray), cv2.COLOR_GRAY2RGBA)
-                    height, width = gray.shape
-                    if key not in self._debug_windows:
-                        window = omni.ui.Window(
-                            f"{self.sensor.prim_view.prim_paths[i]}/{data_type}", width=width, height=height
-                        )
-                        self._debug_windows[key] = (window, omni.ui.ByteImageProvider())
-                    window, provider = self._debug_windows[key]
-                    with window.frame:
-                        provider.set_bytes_data(frame.flatten().data, [width, height])
-                        omni.ui.ImageWithProvider(provider)
-                elif key in self._debug_windows:
-                    window, provider = self._debug_windows.pop(key)
-                    window.destroy()
-                    provider.destroy()
+        max_values = {TactileOutput.CONTACT_DEPTH: self.cfg.debug_vis_max_depth_mm, TactileOutput.CONTACT_MASK: 1.0}
+        for data_type in self._output_buffers:
+            # the sensor's output, i.e. including latency
+            self._debug_windows.update(
+                self.sensor.prim_view,
+                data_type,
+                lambda i: to_rgba(self.sensor._data.output[data_type][i], (0.0, max_values[data_type])),
+            )

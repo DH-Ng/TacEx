@@ -12,6 +12,9 @@ from abc import ABC, abstractmethod
 from dataclasses import fields
 from typing import TYPE_CHECKING
 
+from ..tactile_output import TactileOutput
+from ..utils.debug_vis import DebugImageWindows, marker_motion_image
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -40,6 +43,7 @@ class GelSightSimulator(ABC):
     def __init__(self, sensor: GelSightSensor, cfg: GelSightSimulatorCfg):
         self.cfg = cfg
         self.sensor = sensor
+        self._debug_windows = DebugImageWindows()
 
         self._output_buffers: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
         """Output buffers owned by the sensor, by data type (``tactile_rgb``, ``marker_motion``, ``force_field``,
@@ -226,8 +230,27 @@ class GelSightSimulator(ABC):
         This function is responsible for creating the visualization objects if they don't exist
         and input ``debug_vis`` is True. If the visualization objects exist, the function should
         set their visibility into the stage.
+
+        The windows of :attr:`_debug_windows` are created on demand, here they are only closed.
         """
-        raise NotImplementedError(f"Debug visualization is not implemented for {self.__class__.__name__}.")
+        if not debug_vis:
+            self._debug_windows.destroy()
+
+    def _update_marker_debug_window(self, name: str):
+        """Shows the ``marker_motion`` output, on top of ``tactile_rgb`` if that is simulated too."""
+
+        def get_image(env_id: int):
+            output = self.sensor.data.output
+            tactile_rgb = (
+                output[TactileOutput.TACTILE_RGB][env_id]
+                if TactileOutput.TACTILE_RGB in self.sensor.cfg.data_types
+                else None
+            )
+            return marker_motion_image(
+                output[TactileOutput.MARKER_MOTION][env_id], self.cfg.tactile_img_res, tactile_rgb
+            )
+
+        self._debug_windows.update(self.sensor.prim_view, name, get_image, ("debug_marker_motion",))
 
     def _debug_vis_callback(self, event):
         """Callback for debug visualization.

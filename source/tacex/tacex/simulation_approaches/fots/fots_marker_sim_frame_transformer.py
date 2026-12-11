@@ -8,13 +8,13 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import cv2
-import omni
 import torchvision.transforms.functional as F
 
 from isaaclab.sensors import FrameTransformer
 from isaaclab.utils.math import euler_xyz_from_quat
 
 from ...gelsight_sensor import GelSightSensor
+from ...tactile_output import TactileOutput
 from ..gelsight_simulator import GelSightSimulator
 from ..gpu_taxim import TaximSimulator
 from ..gpu_taxim.sim import TaximTorch
@@ -90,9 +90,9 @@ class FOTSMarkerFrameTransformerSimulator(GelSightSimulator):
         # initial marker positions (num_markers, 2), written into the output by reset
         self._init_marker_pos_t = torch.tensor(self.init_marker_pos, dtype=torch.float32)
 
-        self.sensor._data.output["traj"] = []
+        self._trajectories = []
         for _ in range(self.sensor._num_envs):
-            self.sensor._data.output["traj"].append([])
+            self._trajectories.append([])
         self.theta = torch.zeros((self.sensor._num_envs), device=self._device)
 
         # need to initialize manually
@@ -104,17 +104,17 @@ class FOTSMarkerFrameTransformerSimulator(GelSightSimulator):
         self.patch_array_dict = copy.deepcopy(generate_patch_array())
 
     def get_output_shape(self, data_type: str) -> tuple[int, ...]:
-        if data_type != "marker_motion":
+        if data_type != TactileOutput.MARKER_MOTION:
             return super().get_output_shape(data_type)
         return (2, self.cfg.marker_params.num_markers, 2)
 
     def marker_motion_simulation(self):
         """Simulates the marker positions into the sensor's ``marker_motion`` buffer (num_envs, 2, num_markers, 2):
         dim 1 = [initial, current] marker positions, last dim = [x, y] position in the tactile image."""
-        out = self._output_buffers["marker_motion"]
+        out = self._output_buffers[TactileOutput.MARKER_MOTION]
         self._indentation_depth = self.sensor._indentation_depth
         height_map = self.sensor._data.output[
-            "height_map"
+            TactileOutput.HEIGHT_MAP
         ]  # height map has shape (height, width) cause row-column format
 
         # up/downscale height map if camera res different than tactile img res
@@ -154,20 +154,20 @@ class FOTSMarkerFrameTransformerSimulator(GelSightSimulator):
                 print("rel yaw in deg ", np.rad2deg(theta))
 
                 # order of traj depends on the source frame. With our camera placement, we need [-x,-y,theta]
-                # self.sensor._data.output["traj"][env_id].append([-rel_pos[0], -rel_pos[1], theta])
+                # self._trajectories[env_id].append([-rel_pos[0], -rel_pos[1], theta])
                 print("")
 
                 # traj takes [x,y,theta] values
-                self.sensor._data.output["traj"][env_id].append([mean[1], mean[0], theta])
+                self._trajectories[env_id].append([mean[1], mean[0], theta])
 
                 # todo vectorize marker_sim method with pytorch
                 marker_x_pos, marker_y_pos = self.marker_motion_sim.marker_sim(
                     deformed_gel[env_id].cpu().numpy(),
                     contact_mask[env_id].cpu().numpy(),
-                    self.sensor._data.output["traj"][env_id],
+                    self._trajectories[env_id],
                 )
             else:
-                self.sensor._data.output["traj"][env_id] = []
+                self._trajectories[env_id] = []
                 marker_x_pos = self.marker_motion_sim.init_marker_x_pos
                 marker_y_pos = self.marker_motion_sim.init_marker_y_pos
 
@@ -199,153 +199,20 @@ class FOTSMarkerFrameTransformerSimulator(GelSightSimulator):
             env_ids = range(self._num_envs)
         env_ids = torch.as_tensor(env_ids, dtype=torch.long).cpu()
         for env_id in env_ids.tolist():
-            self.sensor._data.output["traj"][env_id] = []
+            self._trajectories[env_id] = []
         self.theta[env_ids.to(self.theta.device)] = 0.0
         # initial and current marker pos = initial marker pos
-        out = self._output_buffers.get("marker_motion")
+        out = self._output_buffers.get(TactileOutput.MARKER_MOTION)
         if out is not None:
             init_pos = self._init_marker_pos_t.to(out.device)
             out_ids = env_ids.to(out.device)
             out[out_ids, 0] = init_pos
             out[out_ids, 1] = init_pos
 
-    def _set_debug_vis_impl(self, debug_vis: bool):
-        """Creates an USD attribute for the sensor asset, which can visualize the tactile image.
-
-        Select the GelSight sensor case whose output you want to see in the Isaac Sim GUI,
-        i.e. the `gelsight_mini_case` Xform (not the mesh!).
-        Scroll down in the properties panel to "Raw Usd Properties" and click "Extra Properties".
-        There is an attribute called "show_tactile_image".
-        Toggle it on to show the sensor output in the GUI.
-
-        If only optical simulation is used, then only an optical img is displayed.
-        If only the marker simulatios is used, then only an image displaying the marker positions is displayed.
-        If both, optical and marker simulation, are used, then the images are overlaid.
-        """
-        # note: parent only deals with callbacks. not their visibility
-        if debug_vis:
-            if not hasattr(self, "_debug_windows"):
-                # dict of windows that show the simulated tactile images, if the attribute of the sensor asset is turned on
-                self._debug_windows = {}
-                self._debug_img_providers = {}
-                # todo check if we can make implementation more efficient than dict of dicts
-                if "marker_motion" in self.sensor.cfg.data_types:
-                    self._debug_windows = {}
-                    self._debug_img_providers = {}
-        else:
-            pass
-
     def _debug_vis_callback(self, event):
-        if self.sensor._prim_view is None:
+        if self.sensor.prim_view is None:
             return
-
-        # Update the GUI windows_prim_view
-        for i, prim in enumerate(self.sensor._prim_view.prims):
-            if "marker_motion" in self.sensor.cfg.data_types:
-                show_img = prim.GetAttribute("debug_marker_motion").Get()
-                if show_img:
-                    if str(i) not in self._debug_windows:
-                        # create a window
-                        window = omni.ui.Window(
-                            self.sensor._prim_view.prim_paths[i] + "/fots_marker",
-                            width=self.cfg.tactile_img_res[0],
-                            height=self.cfg.tactile_img_res[1],
-                        )
-                        self._debug_windows[str(i)] = window
-                        # create image provider
-                        self._debug_img_providers[str(i)] = (
-                            omni.ui.ByteImageProvider()
-                        )  # default format omni.ui.TextureFormat.RGBA8_UNORM
-
-                    marker_flow_i = self.sensor.data.output["marker_motion"][i]
-
-                    frame = self._create_marker_img(marker_flow_i)
-
-                    # draw current marker positions like ManiSkill-ViTac does
-                    # frame = self.draw_markers(marker_flow_i[1].cpu().numpy(), img_w=self.cfg.tactile_img_res[0], img_h=self.cfg.tactile_img_res[1])
-
-                    # create tactile rgb img with markers
-                    if "tactile_rgb" in self.sensor.cfg.data_types:
-                        if (
-                            self.sensor.cfg.optical_sim_cfg.tactile_img_res
-                            == self.sensor.cfg.marker_motion_sim_cfg.tactile_img_res
-                        ):
-                            # todo add upscaling of tactile_rgb, if not same size
-                            tactile_rgb = self.sensor.data.output["tactile_rgb"][i].cpu().numpy() * 255
-                            frame = tactile_rgb * np.dstack([frame.astype(np.float64) / 255] * 3)
-
-                    frame = frame.astype(np.uint8)
-                    frame = cv2.cvtColor(frame, cv2.COLOR_RGB2RGBA)
-
-                    height, width, channels = frame.shape
-
-                    with self._debug_windows[str(i)].frame:
-                        # self._img_providers[str(i)].set_data_array(frame, [width, height, channels]) #method signature: (numpy.ndarray[numpy.uint8], (width, height))
-                        self._debug_img_providers[str(i)].set_bytes_data(
-                            frame.flatten().data, [width, height]
-                        )  # method signature: (numpy.ndarray[numpy.uint8], (width, height))
-                        omni.ui.ImageWithProvider(
-                            self._debug_img_providers[str(i)]
-                        )  # , fill_policy=omni.ui.IwpFillPolicy.IWP_PRESERVE_ASPECT_FIT -> fill_policy by default: specifying the width and height of the item causes the image to be scaled to that size
-                elif str(i) in self._debug_windows:
-                    # remove window/img_provider from dictionary and destroy them
-                    self._debug_windows.pop(str(i)).destroy()
-                    self._debug_img_providers.pop(str(i)).destroy()
-
-    def _create_marker_img(self, marker_data):
-        """Visualization of marker flow, like in the original FOTS simulation.
-
-        Marker data needs to have the shape [2, num_markers, 2]
-        - dim=0: init and current markers
-        - dim=2: x and y values of the marker position
-
-        Args:
-            marker_data: marker flow data with shape [2, num_markers, 2]
-        """
-        # for visualization -> white background with black dots
-        color = (0, 0, 0)
-        arrow_scale = 1
-
-        frame = np.ones((self.cfg.tactile_img_res[1], self.cfg.tactile_img_res[0])).astype(np.uint8)
-
-        # marker data has shape [2, num_markers, 2], where first dim = init and current marker position
-        init_marker_pos = marker_data[0].cpu().numpy()
-        current_marker_pos = marker_data[1].cpu().numpy()
-
-        num_markers = marker_data.shape[1]
-
-        for marker_index in range(num_markers):
-            init_x_pos = int(init_marker_pos[marker_index][0])
-            init_y_pos = int(init_marker_pos[marker_index][1])
-
-            x_pos = int(current_marker_pos[marker_index][0])
-            y_pos = int(current_marker_pos[marker_index][1])
-
-            if (x_pos >= frame.shape[1]) or (x_pos < 0) or (y_pos >= frame.shape[0]) or (y_pos < 0):
-                continue
-            # cv2.circle(frame,(init_y_pos,init_x_pos), 6, (255,255,255), 1, lineType=8)
-
-            pt1 = (init_x_pos, init_y_pos)
-            pt2 = (x_pos + arrow_scale * int(x_pos - init_x_pos), y_pos + arrow_scale * int(y_pos - init_y_pos))
-            # pt2 = (x_pos, y_pos)
-            cv2.arrowedLine(frame, pt1, pt2, color, 2, tipLength=0.2)
-
-        # draw current contact point
-        # if len(self.sensor._data.output["traj"][0]) > 0:
-        #     # traj = self.sensor._data.output["traj"][0]
-        #     center_x = int(
-        #         self.sensor._data.output["traj"][0][-1][0] * self.marker_motion_sim.mm2pix
-        #         + self.marker_motion_sim.tactile_img_width / 2
-        #     )
-        #     center_y = int(
-        #         self.sensor._data.output["traj"][0][-1][1] * self.marker_motion_sim.mm2pix
-        #         + self.marker_motion_sim.tactile_img_height / 2
-        #     )
-        #     cv2.circle(frame, (center_x, center_y), 6, color, 1, lineType=8)
-
-        # frame = cv2.normalize(frame, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_32F)
-        # frame = frame[:self.cfg.tactile_img_res[1], :self.cfg.tactile_img_res[0]]
-        return frame
+        self._update_marker_debug_window("fots_marker")
 
     def draw_markers(self, marker_uv: np.array, marker_size=3, img_w=320, img_h=240) -> np.array:
         """Visualize the marker flow like the ManiSkill-ViTac Simulator does.

@@ -34,6 +34,8 @@ from pxr import Gf, UsdGeom, UsdPhysics
 import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
 
+from ...tactile_output import TactileOutput
+from ...utils.debug_vis import to_rgba
 from ..gelsight_simulator import GelSightSimulator
 from .force_field_image import draw_force_field, draw_marker_force
 
@@ -63,20 +65,19 @@ class TacSLSimulator(GelSightSimulator):
         self._marker_weights: torch.Tensor | None = None  # (M, P) averages the tactile points around each marker
         self._shear_to_camera: torch.Tensor | None = None  # (2, 2) tactile frame shear -> camera image (x, y)
 
-        self._debug_windows: dict = {}
-        self._debug_img_providers: dict = {}
-
     """
     Which outputs this instance provides (decided by the sensor's cfg slots and data types).
     """
 
     @property
     def optical_enabled(self) -> bool:
-        return self.sensor.optical_simulator is self and "tactile_rgb" in self.sensor.cfg.data_types
+        return self.sensor.optical_simulator is self and TactileOutput.TACTILE_RGB in self.sensor.cfg.data_types
 
     @property
     def force_field_enabled(self) -> bool:
-        requested = {"force_field", "force_field_image", "marker_force"} & set(self.sensor.cfg.data_types)
+        requested = {TactileOutput.FORCE_FIELD, TactileOutput.FORCE_FIELD_IMAGE, TactileOutput.MARKER_FORCE} & set(
+            self.sensor.cfg.data_types
+        )
         return self.sensor.force_field_simulator is self and bool(requested)
 
     """
@@ -126,7 +127,7 @@ class TacSLSimulator(GelSightSimulator):
 
         # no-contact image (written into the output by reset): the rendering of an undeformed gel, i.e. a zero height
         # map at the camera resolution (rendering is independent per env, so one env suffices)
-        cam_h, cam_w = self.sensor._data.output["height_map"].shape[1:]
+        cam_h, cam_w = self.sensor._data.output[TactileOutput.HEIGHT_MAP].shape[1:]
         self._rest_img = self._render(torch.zeros((1, cam_h, cam_w), device=self.sensor._device))[0]
 
     def _initialize_force_field(self):
@@ -160,11 +161,11 @@ class TacSLSimulator(GelSightSimulator):
         )
         self._force_field._initialize_force_field()
 
-        markers = self.sensor.cfg.get_marker_positions()
+        markers = self.sensor.cfg.marker_cfg.get_positions()
         if markers is not None:
             self._initialize_markers(elastomer_prims[0], *markers)
-        elif "marker_force" in self.sensor.cfg.data_types:
-            raise ValueError("TacSL force field: set marker_positions in the sensor cfg to use 'marker_force'.")
+        elif TactileOutput.MARKER_FORCE in self.sensor.cfg.data_types:
+            raise ValueError("TacSL force field: set marker_cfg.positions in the sensor cfg to use 'marker_force'.")
 
         num_pts = self._force_field.num_tactile_points
         zeros = torch.zeros((1, num_pts), device=self._device)
@@ -235,14 +236,14 @@ class TacSLSimulator(GelSightSimulator):
         return torch.cat([shear, normal.clamp(max=1.0)[..., None]], dim=-1)
 
     def get_output_shape(self, data_type: str) -> tuple[int, ...] | dict[str, tuple[int, ...]]:
-        if data_type == "tactile_rgb":
+        if data_type == TactileOutput.TACTILE_RGB:
             w, h = self.cfg.tactile_img_res
             return (h, w, 3)
-        if data_type == "marker_force":
+        if data_type == TactileOutput.MARKER_FORCE:
             return (len(self._marker_pos), 3)
-        if data_type == "force_field_image":
+        if data_type == TactileOutput.FORCE_FIELD_IMAGE:
             return tuple(self._rest_force_image.shape)
-        if data_type == "force_field":
+        if data_type == TactileOutput.FORCE_FIELD:
             num_pts = self._force_field.num_tactile_points
             return {
                 "points_pos_w": (num_pts, 3),
@@ -272,8 +273,8 @@ class TacSLSimulator(GelSightSimulator):
     def optical_simulation(self):
         """Renders the tactile RGB images into the sensor's ``tactile_rgb`` buffer (num_envs, height, width, 3),
         values in [0, 1]."""
-        out = self._output_buffers["tactile_rgb"]
-        out[:] = self._render(self.sensor._data.output["height_map"]).to(out.device)
+        out = self._output_buffers[TactileOutput.TACTILE_RGB]
+        out[:] = self._render(self.sensor._data.output[TactileOutput.HEIGHT_MAP]).to(out.device)
 
     def _render(self, height_map: torch.Tensor) -> torch.Tensor:
         """Tactile images (N, height, width, 3) in [0, 1] for height maps (N, H, W) in mm (0 = undeformed, < 0 =
@@ -304,26 +305,26 @@ class TacSLSimulator(GelSightSimulator):
         """
         ff = self._force_field
         ff._update_force_field(slice(None))
-        if "force_field" in self._output_buffers:
-            out = self._output_buffers["force_field"]
+        if TactileOutput.FORCE_FIELD in self._output_buffers:
+            out = self._output_buffers[TactileOutput.FORCE_FIELD]
             out["points_pos_w"][:] = ff._data.tactile_points_pos_w
             out["penetration_depth"][:] = ff._data.penetration_depth
             out["normal_force"][:] = ff._data.tactile_normal_force
             out["shear_force"][:] = ff._data.tactile_shear_force
-        if "marker_force" in self._output_buffers:
-            out = self._output_buffers["marker_force"]
+        if TactileOutput.MARKER_FORCE in self._output_buffers:
+            out = self._output_buffers[TactileOutput.MARKER_FORCE]
             out[:] = self.compute_marker_force(ff._data.tactile_normal_force, ff._data.tactile_shear_force).to(
                 out.device
             )
-        if "force_field_image" in self._output_buffers:
-            out = self._output_buffers["force_field_image"]
+        if TactileOutput.FORCE_FIELD_IMAGE in self._output_buffers:
+            out = self._output_buffers[TactileOutput.FORCE_FIELD_IMAGE]
             images = self._render_force_images(ff._data.tactile_normal_force, ff._data.tactile_shear_force)
             out[:] = images.to(out.device)
 
     def _render_force_images(self, normal_force: torch.Tensor, shear_force: torch.Tensor) -> torch.Tensor:
         """RGB images (B, rows * res, cols * res, 3) in [0, 1] of the forces (B, P) and (B, P, 2).
 
-        With markers (sensor cfg ``marker_positions``): one arrow per marker showing :meth:`compute_marker_force`, of size
+        With markers (sensor cfg ``marker_cfg.positions``): one arrow per marker showing :meth:`compute_marker_force`, of size
         (B, marker image height, width, 3).
 
         Else one arrow per tactile point, with (rows, cols) = ``force_field.tactile_array_size``: rows and cols follow
@@ -360,35 +361,32 @@ class TacSLSimulator(GelSightSimulator):
 
     def compute_indentation_depth(self) -> torch.Tensor:
         """Deepest point of the height map (mm), same as the sensor's default."""
-        return -self.sensor._data.output["height_map"].amin((1, 2))
+        return -self.sensor._data.output[TactileOutput.HEIGHT_MAP].amin((1, 2))
 
     def reset(self, env_ids: Sequence[int] | None = None):
         """Stateless: writes the no-contact state into the env_ids rows of the outputs (tactile image of the undeformed
         gel, zero forces; the tactile point positions are recomputed on the next update)."""
         idx = slice(None) if env_ids is None else env_ids
-        if "tactile_rgb" in self._output_buffers:
-            out = self._output_buffers["tactile_rgb"]
+        if TactileOutput.TACTILE_RGB in self._output_buffers:
+            out = self._output_buffers[TactileOutput.TACTILE_RGB]
             out[idx] = self._rest_img.to(out.device)
-        if "force_field_image" in self._output_buffers:
-            out = self._output_buffers["force_field_image"]
+        if TactileOutput.FORCE_FIELD_IMAGE in self._output_buffers:
+            out = self._output_buffers[TactileOutput.FORCE_FIELD_IMAGE]
             out[idx] = self._rest_force_image.to(out.device)
-        if "marker_force" in self._output_buffers:
-            self._output_buffers["marker_force"][idx] = 0.0
-        if "force_field" in self._output_buffers:
+        if TactileOutput.MARKER_FORCE in self._output_buffers:
+            self._output_buffers[TactileOutput.MARKER_FORCE][idx] = 0.0
+        if TactileOutput.FORCE_FIELD in self._output_buffers:
             for key in ("penetration_depth", "normal_force", "shear_force"):
-                self._output_buffers["force_field"][key][idx] = 0.0
+                self._output_buffers[TactileOutput.FORCE_FIELD][key][idx] = 0.0
 
     """
     Debug visualization.
     """
 
     def _set_debug_vis_impl(self, debug_vis: bool):
+        super()._set_debug_vis_impl(debug_vis)
         if self._force_field is not None:
             self._force_field._set_debug_vis_impl(debug_vis)
-        if not debug_vis:
-            for window in self._debug_windows.values():
-                window.destroy()
-            self._debug_windows, self._debug_img_providers = {}, {}
 
     def _debug_vis_callback(self, event):
         if self._force_field is not None:
@@ -396,24 +394,26 @@ class TacSLSimulator(GelSightSimulator):
         if self.sensor.prim_view is None:
             return
         if self.optical_enabled:
-            self._update_debug_windows(("tactile_rgb",), "tacsl_rgb", self._get_tactile_rgb_image)
+            self._update_debug_windows((TactileOutput.TACTILE_RGB,), "tacsl_rgb", self._get_tactile_rgb_image)
         if self.force_field_enabled:
             self._update_debug_windows(
-                ("force_field", "force_field_image", "marker_force"),
+                (TactileOutput.FORCE_FIELD, TactileOutput.FORCE_FIELD_IMAGE, TactileOutput.MARKER_FORCE),
                 "tacsl_force_field",
                 self._get_force_field_debug_image,
             )
 
     def _get_tactile_rgb_image(self, env_id: int) -> np.ndarray:
-        return _to_uint8(self._output_buffers["tactile_rgb"][env_id])
+        return _to_uint8(self.sensor._data.output[TactileOutput.TACTILE_RGB][env_id])
 
     def _get_force_field_debug_image(self, env_id: int) -> np.ndarray:
-        if "force_field_image" in self._output_buffers:
-            return _to_uint8(self._output_buffers["force_field_image"][env_id])
+        if TactileOutput.FORCE_FIELD_IMAGE in self._output_buffers:
+            return _to_uint8(self._output_buffers[TactileOutput.FORCE_FIELD_IMAGE][env_id])
         env = [env_id]
-        if "marker_force" in self._output_buffers:
-            return _to_uint8(self._draw_markers(self._output_buffers["marker_force"][env].to(self._device))[0])
-        out = self._output_buffers["force_field"]
+        if TactileOutput.MARKER_FORCE in self._output_buffers:
+            return _to_uint8(
+                self._draw_markers(self._output_buffers[TactileOutput.MARKER_FORCE][env].to(self._device))[0]
+            )
+        out = self._output_buffers[TactileOutput.FORCE_FIELD]
         images = self._render_force_images(
             out["normal_force"][env].to(self._device), out["shear_force"][env].to(self._device)
         )
@@ -421,25 +421,12 @@ class TacSLSimulator(GelSightSimulator):
 
     def _update_debug_windows(self, data_types: tuple[str, ...], title: str, get_image: Callable[[int], np.ndarray]):
         """Shows ``get_image(i)`` (RGB uint8) for every sensor with a USD attribute ``debug_<data_type>`` turned on."""
-        import omni.ui
-
-        for i, prim in enumerate(self.sensor.prim_view.prims):
-            key = (title, i)
-            attrs = (prim.GetAttribute(f"debug_{data_type}") for data_type in data_types)
-            if any(attr and attr.Get() for attr in attrs):
-                frame = cv2.cvtColor(get_image(i), cv2.COLOR_RGB2RGBA)
-                h, w = frame.shape[:2]
-                if key not in self._debug_windows:
-                    self._debug_windows[key] = omni.ui.Window(
-                        f"{self.sensor.prim_view.prim_paths[i]}/{title}", width=w, height=h
-                    )
-                    self._debug_img_providers[key] = omni.ui.ByteImageProvider()
-                with self._debug_windows[key].frame:
-                    self._debug_img_providers[key].set_bytes_data(frame.flatten().data, [w, h])
-                    omni.ui.ImageWithProvider(self._debug_img_providers[key])
-            elif key in self._debug_windows:
-                self._debug_windows.pop(key).destroy()
-                self._debug_img_providers.pop(key).destroy()
+        self._debug_windows.update(
+            self.sensor.prim_view,
+            title,
+            lambda i: to_rgba(get_image(i), (0, 255)),
+            tuple(f"debug_{data_type}" for data_type in data_types),
+        )
 
 
 class _TacSLForceField(VisuoTactileSensor):

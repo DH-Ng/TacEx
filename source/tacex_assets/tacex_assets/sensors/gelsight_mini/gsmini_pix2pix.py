@@ -1,4 +1,4 @@
-from tacex.simulation_approaches.pix2pix import Pix2PixSimulatorCfg
+from tacex.simulation_approaches.experimental.pix2pix import Pix2PixSimulatorCfg
 
 from tacex_assets import TACEX_SENSORS_DATA_DIR
 
