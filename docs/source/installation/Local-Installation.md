@@ -74,9 +74,8 @@ python ./scripts/demos/tactile_sim_approaches/check_taxim_sim.py --debug_vis
 
 And here is an RL example:
 ```bash
-python ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Tactile-RGB-v0 --num_envs 512 --enable_cameras
+python ./scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
 ```
-> You can view the sensor output in the IsaacLab Tab: `Scene Debug Visualization > Observations > sensor_output`
 
 # Installing TacEx [UIPC]
 The `tacex_uipc` package is responsible for the [UIPC](https://spirimirror.github.io/libuipc-doc/) simulation in TacEx.

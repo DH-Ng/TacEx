@@ -10,36 +10,18 @@ isaaclab -p scripts/reinforcement_learning/list_envs.py
 ## Training
 
 ```bash
-isaaclab -p ./scripts/reinforcement_learning/rsl_rl/train.py --task TacEx-Ball-Rolling-IK-v0 --num_envs 1024
-```
-
-```bash
-isaaclab -p ./scripts/reinforcement_learning/rsl_rl/train.py --task TacEx-Ball-Rolling-Privileged-v0 --num_envs 1024
-```
-
-```bash
-isaaclab -p ./scripts/reinforcement_learning/rsl_rl/train.py --task TacEx-Ball-Rolling-Privileged-without-Reach_v0 --num_envs 1024 --enable_cameras
-```
-
-```bash
-isaaclab -p ./scripts/reinforcement_learning/skrl/train.py --task TacEx-Ball-Rolling-Tactile-RGB-Uipc-v0 --num_envs 1 --enable_cameras --checkpoint /workspace/tacex/logs/skrl/ball_rolling/2025-05-16_18-16-16_tactile_rgb_best/checkpoints/best_agent.pt
+python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048 --viz none
 ```
 
 ## Play
 ```bash
-isaaclab -p ./scripts/reinforcement_learning/rsl_rl/play.py --task TacEx-Ball-Rolling-Tactile-Base-v1 --num_envs 23 --enable_cameras --load_run logs/skrl/ball_rolling/2025-04-08_22-55-53_improved_ppo_torch_base_env_cluster --checkpoint best_agent.pt
+python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 16 --viz kit
 ```
-
-```bash
-isaaclab -p ./scripts/reinforcement_learning/skrl/play.py --task TacEx-Ball-Rolling-Tactile-RGB-Uipc-v0 --num_envs 23 --enable_cameras --checkpoint logs/skrl/ball_rolling/workspace/tacex/logs/skrl/ball_rolling/2025-05-16_18-16-16_tactile_rgb_best/checkpoints/best_agent.pt
-```
-
 
 ## Other
 You can activate tensorboard with
 ```bash
-isaaclab -p -m tensorboard.main serve --logdir /workspace/tacex/logs/rsl_rl/ball_rolling
-isaaclab -p -m tensorboard.main serve --logdir /workspace/tacex/logs/skrl/ball_rolling
+python -m tensorboard.main --logdir logs/rsl_rl/franka_reach_direct
 ```
 
 You can debug RL training scripts by (for example) running the command
