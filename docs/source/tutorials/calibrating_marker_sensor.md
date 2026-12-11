@@ -51,8 +51,22 @@ wrong, adjust `--darkness` (default 0.75; higher also accepts lighter pixels).
 Give the JSON file to the simulated sensor:
 
 ```python
-sensor_cfg = sensor_cfg.replace(marker_positions="/path/to/markers_positions.json")
+sensor_cfg.marker_cfg.positions = "/path/to/markers_positions.json"
+sensor_cfg.marker_cfg.grid = (7, 9)  # optional (rows, columns) check
 ```
+
+You can also give the image (`markers.png`) instead of the JSON file, then the markers are detected when the sensor is
+created. Set `grid` in that case, so that a missed or extra marker raises an error.
+
+If you use the `marker_motion_image` output and give the image, the size, edge blur and color of the dots are fitted to
+it too. Set `sensor_cfg.marker_cfg.fit_image = False` to keep your own values. With a JSON file, fit them with:
+
+```python
+sensor_cfg.marker_cfg.fit_appearance("markers.png")
+```
+
+(or print the values with `detect_marker_positions.py markers.png --fit`). Compare the simulated image with the real one
+afterwards. Speckle, fringes and the contact effects are not fitted.
 
 Redo this step after changing the gel or remounting it.
 
@@ -245,7 +259,7 @@ When training a policy, randomize `marker_shear_force_scale`, `marker_normal_for
 
 - **Friction depends on velocity.** Simulated friction vanishes when the motion stops, while real markers stay
   displaced under a held shear load. No scale fixes this. If your task depends on it, compare marker positions instead,
-  using the `marker_motion` output of the FOTS or FEM simulators (they use the same `marker_positions`).
+  using the `marker_motion` output of the FOTS or FEM simulators (they use the same `marker_cfg.positions`).
   For FOTS, set `mm_to_pixel` to `1 / mm_per_pixel` (15.8 for the default; the cfg default is 19.58). Its
   distribution parameters are currently fixed in `fots_marker_sim.py`; `lamb` in the cfg has no effect.
 - **One step per physics step.** Speed dependent values also depend on how the trajectory is simulated: record the

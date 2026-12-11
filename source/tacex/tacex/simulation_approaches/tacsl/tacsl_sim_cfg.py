@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from dataclasses import MISSING
 
+from isaaclab_contrib.sensors.tacsl_sensor import GelSightRenderCfg
+
 from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.markers.config import VISUO_TACTILE_SENSOR_MARKER_CFG
 from isaaclab.utils import configclass
-
-from isaaclab_contrib.sensors.tacsl_sensor import GelSightRenderCfg
 
 from ..gelsight_simulator_cfg import GelSightSimulatorCfg
 from .tacsl_sim import TacSLSimulator
@@ -79,7 +79,7 @@ class TacSLForceFieldCfg:
     with it."""
 
     marker_pool_radius_mm: float = 1.0
-    """``marker_force`` (needs the sensor's ``marker_positions``): the forces of the tactile points within this distance of a marker (seen by the camera) are averaged. Markers
+    """``marker_force`` (needs the sensor's ``marker_cfg.positions``): the forces of the tactile points within this distance of a marker (seen by the camera) are averaged. Markers
     without such a point have zero force."""
 
     marker_normal_force_max: float = 0.001
@@ -108,7 +108,7 @@ class TacSLSimulatorCfg(GelSightSimulatorCfg):
       of the sensor's height map.
     - force field (``force_field_sim_cfg`` + ``"force_field"``, ``"marker_force"`` and/or ``"force_field_image"``):
       SDF-based penalty forces at points on the gelpad, as values per point or per marker and/or drawn as an image
-      (batched on the simulator's device). With ``marker_positions`` in the sensor cfg, the image shows one arrow per
+      (batched on the simulator's device). With ``marker_cfg.positions`` in the sensor cfg, the image shows one arrow per
       marker (camera image layout) instead of the tactile point grid.
 
     Pass the same cfg object to both slots to use both outputs from one simulator instance.

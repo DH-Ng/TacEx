@@ -43,7 +43,12 @@ class ManiSkillSimulatorCfg(GelSightSimulatorCfg):
 
         # num_markers_col: int = 63
         # num_markers_row: int = 63
-        num_markers: int = 128
+        num_markers: int = 63
+        """Markers in ``marker_motion``. The default grid (``marker_interval_range`` 2.0625 mm) has 7 x 9 = 63.
+
+        With a larger number, the last marker is repeated. With a smaller one, the markers closest to the image center
+        are kept. Unused with ``marker_cfg.positions``.
+        """
         x0: float = 0
         y0: float = 0
         dx: float = 0

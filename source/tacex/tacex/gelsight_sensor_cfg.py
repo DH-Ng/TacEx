@@ -1,6 +1,6 @@
 import json
 import numpy as np
-from typing import Literal
+from typing import ClassVar, Literal
 
 import cv2
 
@@ -10,6 +10,9 @@ from isaaclab.utils import configclass
 from .gelsight_sensor import GelSightSensor
 from .simulation_approaches.gelsight_simulator_cfg import GelSightSimulatorCfg
 from .tactile_output import TactileOutput
+from .utils.image_augmentation import TactileImageAugmentationCfg
+from .utils.marker_detection import detect_markers, fit_marker_appearance
+from .utils.markers import MarkerAugmentationCfg, MarkerImageCfg
 
 """Configuration for a Gelsight tactile sensor."""
 
@@ -31,6 +34,120 @@ class GelSightLatencyCfg:
 
     ``indentation_depth`` is never delayed.
     """
+
+
+@configclass
+class GelMarkerCfg:
+    """Markers of the gelpad. Only used by marker based simulation approaches and outputs."""
+
+    MarkerImageCfg: ClassVar[type[MarkerImageCfg]] = MarkerImageCfg
+    """Type of :attr:`image`, so that ``GelMarkerCfg(image=GelMarkerCfg.MarkerImageCfg(...))`` needs no extra import."""
+
+    MarkerAugmentationCfg: ClassVar[type[MarkerAugmentationCfg]] = MarkerAugmentationCfg
+    """Type of :attr:`augmentation`."""
+
+    augmentation: MarkerAugmentationCfg | None = None
+    """Randomizes the markers of the gel and the errors of a marker tracker, i.e. the ``marker_motion`` output, per env
+    with new values on every reset. None (default): no augmentation. The camera is randomized by
+    :attr:`GelSightSensorCfg.tactile_image_augmentation`.
+
+    ``marker_motion_image`` only gets the changes of the layout (shift, rotation, position noise), not the tracking
+    errors (jitter, dropout, false detections). Contact motion is still simulated at :attr:`positions`.
+    :meth:`GelSightSensor.get_clean_output` returns the output without augmentation.
+    """
+
+    positions: str | list[tuple[float, float]] | None = None
+    """Positions of the markers without contact (optional).
+
+    One of:
+
+    - the path of an image of the real sensor without contact, cropped like the images of your sensor pipeline. The
+      markers are detected in it, set :attr:`grid` to check the result. See also :attr:`fit_image`.
+    - the path of a JSON file written by ``scripts/tools/detect_marker_positions.py`` from such an image.
+    - a list of (x, y) pixels in an image of size :attr:`positions_img_res` which shows the view of the sensor camera.
+
+    If None, each simulation approach uses its own marker layout (TacSL then has none).
+
+    Used by FOTS and the FEM marker motion simulation (one output marker per position, in this order) and by TacSL's
+    ``marker_force`` output.
+    """
+
+    positions_img_res: tuple[int, int] = (320, 240)
+    """Image size (width, height) of :attr:`positions` given as a list (files have their own)."""
+
+    grid: tuple[int, int] | None = None
+    """Expected marker (rows, columns). A different number of positions raises a ``ValueError``."""
+
+    image: MarkerImageCfg = MarkerImageCfg()
+    """Appearance of the dots in the ``marker_motion_image`` output."""
+
+    fit_image: bool = True
+    """If :attr:`positions` is an image and ``marker_motion_image`` is requested, the sensor fits size, edge blur and
+    color of the dots to it (:meth:`fit_appearance`). This overwrites these values of :attr:`image`; set False to keep
+    your own. The fit only checks that its values are within limits: compare the simulated with the real image."""
+
+    def fit_appearance(self, image_path: str | None = None) -> dict:
+        """Sets size, edge blur and color of :attr:`image` from an image of the real sensor without contact.
+
+        Also sets :attr:`fit_image` to False, so the sensor keeps the result. Check the result by comparing a simulated ``marker_motion_image`` with the real one.
+
+        Args:
+            image_path: The image. Default: :attr:`positions`, if that is an image.
+
+        Returns:
+            The fitted fields of :attr:`image`.
+        """
+        path = self.positions if image_path is None else image_path
+        image = cv2.imread(path) if isinstance(path, str) else None
+        if image is None:
+            raise ValueError(f"Cannot read the marker image '{path}'.")
+        # with positions given in another way, they belong to the given image only after detection
+        positions = self.get_positions((image.shape[1], image.shape[0]))[0] if path == self.positions else None
+        values = fit_marker_appearance(image, positions)
+        for name, value in values.items():
+            setattr(self.image, name, value)
+        self.fit_image = False
+        return values
+
+    def positions_are_image(self) -> bool:
+        """Whether :attr:`positions` is the path of an image."""
+        return isinstance(self.positions, str) and not self.positions.lower().endswith(".json")
+
+    def get_positions(self, img_res: tuple[int, int] | None = None) -> tuple[np.ndarray, tuple[int, int]] | None:
+        """Marker positions (M, 2) as (x, y) pixels and the image size (width, height) they refer to.
+
+        Args:
+            img_res: Scale the positions to this image size. Default: the size they are given in.
+
+        Returns:
+            None if :attr:`positions` is not set.
+        """
+        if self.positions is None:
+            return None
+        positions, source_res = self.positions, self.positions_img_res
+        if isinstance(positions, str):
+            if not self.positions_are_image():
+                with open(positions) as file:
+                    data = json.load(file)
+                positions, source_res = data["positions"], data["img_res"]
+            else:
+                image = cv2.imread(positions)
+                if image is None:
+                    raise ValueError(f"Cannot read the marker image '{positions}'.")
+                positions, source_res = detect_markers(image), (image.shape[1], image.shape[0])
+                if len(positions) == 0:
+                    raise ValueError(f"No markers found in '{self.positions}'.")
+        positions = np.array(positions, dtype=np.float32)
+        if positions.ndim != 2 or positions.shape[1] != 2 or len(positions) == 0:
+            raise ValueError("Marker positions must be (x, y) pixel positions.")
+        if self.grid is not None and len(positions) != self.grid[0] * self.grid[1]:
+            raise ValueError(
+                f"Expected {self.grid[0]} x {self.grid[1]} markers, got {len(positions)}. For an image, check the"
+                " detection with scripts/tools/detect_marker_positions.py."
+            )
+        img_res = tuple(source_res if img_res is None else img_res)
+        positions = positions * (np.array(img_res, dtype=np.float32) / np.array(source_res, dtype=np.float32))
+        return positions, img_res
 
 
 @configclass
@@ -71,42 +188,8 @@ class GelSightSensorCfg(SensorBaseCfg):
         """
         return self.gelpad_underside_to_camera_distance_m + self.gelpad_dimensions.height
 
-    marker_positions: str | list[tuple[float, float]] | None = None
-    """Positions of the gelpad markers without contact, for marker based simulation approaches (optional).
-
-    Either the path of a JSON file written by ``scripts/tools/detect_marker_positions.py`` from an image of the real
-    sensor, or a list of (x, y) pixels in an image of size :attr:`marker_positions_img_res` which shows the view of the
-    sensor camera. If None, each simulation approach uses its own marker layout (TacSL then has none).
-
-    Used by FOTS and the FEM marker motion simulation (one output marker per position, in this order) and by TacSL's
-    ``marker_force`` output.
-    """
-
-    marker_positions_img_res: tuple[int, int] = (320, 240)
-    """Image size (width, height) of :attr:`marker_positions` given as a list (a JSON file stores its own)."""
-
-    def get_marker_positions(self, img_res: tuple[int, int] | None = None) -> tuple[np.ndarray, tuple[int, int]] | None:
-        """Marker positions (M, 2) as (x, y) pixels and the image size (width, height) they refer to.
-
-        Args:
-            img_res: Scale the positions to this image size. Default: the size they are given in.
-
-        Returns:
-            None if :attr:`marker_positions` is not set.
-        """
-        if self.marker_positions is None:
-            return None
-        positions, source_res = self.marker_positions, self.marker_positions_img_res
-        if isinstance(positions, str):
-            with open(positions) as file:
-                data = json.load(file)
-            positions, source_res = data["positions"], data["img_res"]
-        positions = np.array(positions, dtype=np.float32)
-        if positions.ndim != 2 or positions.shape[1] != 2 or len(positions) == 0:
-            raise ValueError("marker_positions must contain (x, y) pixel positions.")
-        img_res = tuple(source_res if img_res is None else img_res)
-        positions = positions * (np.array(img_res, dtype=np.float32) / np.array(source_res, dtype=np.float32))
-        return positions, img_res
+    marker_cfg: GelMarkerCfg = GelMarkerCfg()
+    """Markers of the gelpad: their positions and how they look."""
 
     max_indentation_depth: float = 0.0
     """The maximum indentation depth in [m].
@@ -217,6 +300,20 @@ class GelSightSensorCfg(SensorBaseCfg):
     """Cfg class of the force field simulator you want to use (e.g. TacSL).
 
     If it names the same simulation class as another slot, the existing simulator instance is reused.
+    """
+
+    TactileImageAugmentationCfg: ClassVar[type[TactileImageAugmentationCfg]] = TactileImageAugmentationCfg
+    """Type of :attr:`tactile_image_augmentation`."""
+
+    tactile_image_augmentation: TactileImageAugmentationCfg | None = None
+    """Randomizes the camera, i.e. the ``tactile_rgb`` and ``marker_motion_image`` outputs, per env with new values on
+    every reset. None (default): no augmentation. The markers of the gel and tracker errors are randomized by
+    :attr:`GelMarkerCfg.augmentation`.
+
+    Shift, rotation and scale (e.g. of the camera) also move the positions of ``marker_motion``, on top of
+    ``marker_cfg.augmentation``. Shift and rotation cannot be set in both. Other outputs, e.g. ``height_map`` and the
+    contact outputs, are not moved.
+    :meth:`GelSightSensor.get_clean_output` returns the output without augmentation.
     """
 
     latency: GelSightLatencyCfg | None = None

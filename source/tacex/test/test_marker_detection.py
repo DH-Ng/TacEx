@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import pytest
 
-from tacex import GelSightSensorCfg
+from tacex import GelMarkerCfg
 from tacex.simulation_approaches.fots.sim import MarkerMotion
 
 SCRIPT = Path(__file__).parents[3] / "scripts" / "tools" / "detect_marker_positions.py"
@@ -61,18 +61,57 @@ def test_no_markers_on_plain_gel():
 
 
 def test_sensor_cfg_marker_positions(tmp_path):
-    assert GelSightSensorCfg().get_marker_positions() is None
+    assert GelMarkerCfg().get_positions() is None
 
-    cfg = GelSightSensorCfg(marker_positions=[(10.0, 20.0), (30.0, 40.0)])
-    positions, res = cfg.get_marker_positions()
+    cfg = GelMarkerCfg(positions=[(10.0, 20.0), (30.0, 40.0)])
+    positions, res = cfg.get_positions()
     assert res == (320, 240) and np.allclose(positions, [[10, 20], [30, 40]])
-    positions, res = cfg.get_marker_positions((640, 120))
+    positions, res = cfg.get_positions((640, 120))
     assert res == (640, 120) and np.allclose(positions, [[20, 10], [60, 20]])
 
     path = tmp_path / "markers.json"
     path.write_text(json.dumps({"img_res": [640, 480], "positions": [[100, 200]]}))
-    positions, res = GelSightSensorCfg(marker_positions=str(path)).get_marker_positions((320, 240))
+    positions, res = GelMarkerCfg(positions=str(path)).get_positions((320, 240))
     assert res == (320, 240) and np.allclose(positions, [[50, 100]])
+
+
+def test_sensor_cfg_marker_image(tmp_path):
+    image, centers = _marker_image(width=640)
+    path = tmp_path / "markers.png"
+    cv2.imwrite(str(path), image)
+    positions, res = GelMarkerCfg(positions=str(path), grid=(7, 9)).get_positions((320, 240))
+    assert res == (320, 240) and np.linalg.norm(positions - centers / 2, axis=1).max() < 1.0
+
+    with pytest.raises(ValueError, match="Expected 9 x 11"):
+        GelMarkerCfg(positions=str(path), grid=(9, 11)).get_positions()
+    with pytest.raises(ValueError, match="Cannot read"):
+        GelMarkerCfg(positions=str(tmp_path / "missing.png")).get_positions()
+    cv2.imwrite(str(path), np.full((240, 320, 3), 120, np.uint8))
+    with pytest.raises(ValueError, match="No markers"):
+        GelMarkerCfg(positions=str(path)).get_positions()
+
+
+def test_sensor_cfg_fit_appearance(tmp_path):
+    # dots of radius 7 px (at 320 px width) with color (30, 30, 30) / 255
+    image, _ = _marker_image(width=640, radius=7.0)
+    path = tmp_path / "markers.png"
+    cv2.imwrite(str(path), image)
+    cfg = GelMarkerCfg(positions=str(path))
+    values = cfg.fit_appearance()
+    assert abs(values["radius_px"] - 7.0) < 0.4 and values["softness_px"] < 0.7
+    assert np.allclose(values["color"], 30 / 255, atol=0.03)
+    assert cfg.image.radius_px == values["radius_px"] and cfg.image.color == values["color"]
+    # an own image, positions given otherwise
+    assert GelMarkerCfg().fit_appearance(str(path)) == values
+
+    with pytest.raises(ValueError, match="Cannot read"):
+        GelMarkerCfg().fit_appearance()
+
+
+def test_fit_fails_on_blurred_image():
+    image, centers = _marker_image()
+    with pytest.raises(ValueError, match="dot fit failed"):
+        script.marker_detection.fit_marker_appearance(cv2.GaussianBlur(image, (0, 0), 5.0), centers)
 
 
 def test_fots_uses_marker_positions():

@@ -109,10 +109,24 @@ class GelSightSensor(SensorBase):
                 raise RuntimeError("Output [marker_motion_image] requires [marker_motion] in data_types.")
         if self.cfg.marker_cfg.augmentation is not None and TactileOutput.MARKER_MOTION not in self.cfg.data_types:
             raise RuntimeError("marker_cfg.augmentation requires [marker_motion] in data_types.")
-        if self.cfg.tactile_rgb_augmentation is not None and not (
+        if self.cfg.tactile_image_augmentation is not None and not (
             {TactileOutput.TACTILE_RGB, TactileOutput.MARKER_MOTION_IMAGE} & set(self.cfg.data_types)
         ):
-            raise RuntimeError("tactile_rgb_augmentation requires [tactile_rgb] or [marker_motion_image] in data_types.")
+            raise RuntimeError(
+                "tactile_image_augmentation requires [tactile_rgb] or [marker_motion_image] in data_types."
+            )
+        image_aug, marker_aug = self.cfg.tactile_image_augmentation, self.cfg.marker_cfg.augmentation
+        if image_aug is not None and marker_aug is not None:
+            for image_name, marker_name in (
+                ("shift_x_px", "offset_x_px"),
+                ("shift_y_px", "offset_y_px"),
+                ("rotation_deg", "rotation_deg"),
+            ):
+                if getattr(image_aug, image_name) is not None and getattr(marker_aug, marker_name) is not None:
+                    raise RuntimeError(
+                        f"tactile_image_augmentation.{image_name} and marker_cfg.augmentation.{marker_name} would move"
+                        " the markers twice. Set only one of them (the former also moves the images)."
+                    )
         for data_type, slot in SIMULATED_OUTPUTS.items():
             if data_type in self.cfg.data_types and getattr(self.cfg, f"{slot}_sim_cfg") is None:
                 raise RuntimeError(f"Output [{data_type}] not possible with given config: {slot}_sim_cfg = None")
@@ -300,8 +314,8 @@ class GelSightSensor(SensorBase):
             simulator.reset(env_ids)
         if self._marker_augmentation is not None:
             self._marker_augmentation.reset(env_ids)
-        if self._rgb_augmentation is not None:
-            self._rgb_augmentation.reset(env_ids)
+        if self._image_augmentation is not None:
+            self._image_augmentation.reset(env_ids)
         self._publish_outputs(env_ids)
 
         # SensorBase marks reset envs as outdated, i.e. the next access of the data would simulate them again, from the
@@ -358,14 +372,14 @@ class GelSightSensor(SensorBase):
                 motion = self._marker_augmentation.apply_layout(motion)
 
         # the augmentations process all envs, only the rows env_ids are written
-        if self._rgb_augmentation is not None and TactileOutput.TACTILE_RGB in data_types:
-            images = self._rgb_augmentation(self._clean_buffer(TactileOutput.TACTILE_RGB))
+        if self._image_augmentation is not None and TactileOutput.TACTILE_RGB in data_types:
+            images = self._image_augmentation(self._clean_buffer(TactileOutput.TACTILE_RGB))
             self._data.output[TactileOutput.TACTILE_RGB][env_ids] = images[env_ids]
 
         if TactileOutput.MARKER_MOTION_IMAGE in data_types:
             # current markers as dots onto tactile_rgb, or onto white without it
             out = self._data.output[TactileOutput.MARKER_MOTION_IMAGE]
-            rows = env_ids if self._rgb_augmentation is None else slice(None)
+            rows = env_ids if self._image_augmentation is None else slice(None)
             if TactileOutput.TACTILE_RGB in data_types:
                 background = self._clean_buffer(TactileOutput.TACTILE_RGB)[rows]
             else:
@@ -378,20 +392,20 @@ class GelSightSensor(SensorBase):
                 height_map=self._data.output[TactileOutput.HEIGHT_MAP][rows],
             )
             # augmented as a whole, so that the dots change like the rest of the image
-            if self._rgb_augmentation is not None:
-                image = self._rgb_augmentation(image)[env_ids]
+            if self._image_augmentation is not None:
+                image = self._image_augmentation(image)[env_ids]
             out[env_ids] = image
 
         if TactileOutput.MARKER_MOTION in self._clean_outputs:
             # the images above are transformed as a whole, the positions have to follow
-            if self._rgb_augmentation is not None and self._rgb_augmentation.is_geometric:
+            if self._image_augmentation is not None and self._image_augmentation.is_geometric:
                 motion = self._move_with_images(motion)
             if self._marker_augmentation is not None:
                 motion, _ = self._marker_augmentation.apply_tracking(motion)
             self._data.output[TactileOutput.MARKER_MOTION][env_ids] = motion[env_ids]
 
     def _move_with_images(self, marker_motion: torch.Tensor) -> torch.Tensor:
-        """Applies shift, rotation and scale of ``tactile_rgb_augmentation`` to marker positions."""
+        """Applies shift, rotation and scale of ``tactile_image_augmentation`` to marker positions."""
         res = marker_res = self.cfg.marker_motion_sim_cfg.tactile_img_res
         for data_type in (TactileOutput.TACTILE_RGB, TactileOutput.MARKER_MOTION_IMAGE):
             if data_type in self.cfg.data_types:
@@ -401,7 +415,7 @@ class GelSightSensor(SensorBase):
         # the augmentation works in pixels of the images, which can have another size than the marker positions refer to
         scale = marker_motion.new_tensor([res[0] / marker_res[0], res[1] / marker_res[1]])
         points = (marker_motion + 0.5) * scale - 0.5
-        return (self._rgb_augmentation.transform_points(points, res) + 0.5) / scale - 0.5
+        return (self._image_augmentation.transform_points(points, res) + 0.5) / scale - 0.5
 
     def compute_indentation_depth(self):
         """Computes the indentation depth by taking the minimum value of the height map.
@@ -522,20 +536,20 @@ class GelSightSensor(SensorBase):
         # augmented outputs: the simulator writes into a separate clean buffer, see _publish_outputs
         self._clean_outputs: dict[str, torch.Tensor] = {}
         self._marker_augmentation: MarkerAugmentation | None = None
-        self._rgb_augmentation: TactileImageAugmentation | None = None
+        self._image_augmentation: TactileImageAugmentation | None = None
         augmented = []
         if self.cfg.marker_cfg.augmentation is not None:
             self._marker_augmentation = MarkerAugmentation(
                 self.cfg.marker_cfg.augmentation, self._num_envs, self._device
             )
             augmented.append(TactileOutput.MARKER_MOTION)
-        if self.cfg.tactile_rgb_augmentation is not None:
-            self._rgb_augmentation = TactileImageAugmentation(
-                self.cfg.tactile_rgb_augmentation, self._num_envs, self._device
+        if self.cfg.tactile_image_augmentation is not None:
+            self._image_augmentation = TactileImageAugmentation(
+                self.cfg.tactile_image_augmentation, self._num_envs, self._device
             )
             if TactileOutput.TACTILE_RGB in self.cfg.data_types:
                 augmented.append(TactileOutput.TACTILE_RGB)
-            if self._rgb_augmentation.is_geometric:
+            if self._image_augmentation.is_geometric:
                 augmented.append(TactileOutput.MARKER_MOTION)
         for data_type, simulator in self._requested_simulated_outputs():
             if data_type in augmented:

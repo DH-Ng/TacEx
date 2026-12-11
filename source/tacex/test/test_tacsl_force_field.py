@@ -26,7 +26,7 @@ from pxr import Gf, UsdGeom
 import isaaclab.sim as sim_utils
 from isaaclab.sim import schemas
 
-from tacex import GelSightSensor
+from tacex import GelMarkerCfg, GelSightSensor
 from tacex.simulation_approaches.tacsl.tacsl_sim import TacSLSimulator  # not via the package: no silent ImportError
 from tacex.simulation_approaches.tacsl.tacsl_sim_cfg import TacSLForceFieldCfg
 
@@ -128,7 +128,7 @@ def _sensor_cfg(
         optical_sim_cfg=None,
         force_field_sim_cfg=tacsl_cfg,
         data_types=list(data_types),
-        marker_positions=marker_positions,
+        marker_cfg=GelMarkerCfg(positions=marker_positions),
         debug_vis=False,
     )
 

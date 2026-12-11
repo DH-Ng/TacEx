@@ -24,6 +24,7 @@ from tacex.simulation_approaches.fots.fots_marker_sim import FOTSMarkerSimulator
 from tacex.utils import (
     MarkerAugmentation,
     MarkerAugmentationCfg,
+    MarkerImageCfg,
     TactileImageAugmentation,
     TactileImageAugmentationCfg,
     comparison_grid,
@@ -34,8 +35,10 @@ from tacex.utils import (
     marker_displacements,
     marker_error,
     marker_flow_features,
+    marker_strain,
     normalize_images,
     overlay_markers,
+    render_marker_image,
     render_markers,
     resize_images,
 )
@@ -175,6 +178,39 @@ def test_marker_augmentation_reset_and_validation():
         aug(torch.zeros(2, 2, 5, 2))
 
 
+def test_marker_augmentation_layout():
+    torch.manual_seed(0)
+    # square around (10, 10), the current markers moved by 1 px along x
+    initial = torch.tensor([[11.0, 10.0], [10.0, 11.0], [9.0, 10.0], [10.0, 9.0]])
+    motion = torch.stack((initial, initial + torch.tensor([1.0, 0.0]))).expand(2, -1, -1, -1)
+
+    out, _ = MarkerAugmentation(MarkerAugmentationCfg(rotation_deg=(90.0, 90.0)), 2, "cpu")(motion)
+    torch.testing.assert_close(out[0, 0], initial.roll(-1, 0))
+    torch.testing.assert_close(out[:, 1] - out[:, 0], torch.tensor([0.0, 1.0]).expand(2, 4, 2))
+
+    aug = MarkerAugmentation(MarkerAugmentationCfg(position_noise_std_px=(0.5, 0.5)), 2, "cpu")
+    out, _ = aug(motion)
+    torch.testing.assert_close(out[:, 1] - out[:, 0], motion[:, 1] - motion[:, 0])
+    assert not torch.equal(out[:, 0], motion[:, 0]) and torch.equal(aug(motion)[0], out)
+    aug.reset([1])
+    new, _ = aug(motion)
+    assert torch.equal(new[0], out[0]) and not torch.equal(new[1], out[1])
+
+
+def test_image_augmentation_transform_points():
+    # a dot moves to the same place in the image as its position
+    cfg = TactileImageAugmentationCfg(
+        shift_x_px=(6.0, 6.0), shift_y_px=(-3.0, -3.0), rotation_deg=(20.0, 20.0), scale=(1.2, 1.2)
+    )
+    aug = TactileImageAugmentation(cfg, 2, "cpu")
+    point = torch.tensor([50.0, 20.0]).expand(2, 1, 2)
+    y, x = torch.meshgrid(torch.arange(60.0), torch.arange(80.0), indexing="ij")
+    dot = torch.exp(-((x - 50.0) ** 2 + (y - 20.0) ** 2) / 8.0)
+    out = aug(dot[None, ..., None].expand(2, -1, -1, 3))[0, ..., 0]
+    center = torch.stack(((out * x).sum(), (out * y).sum())) / out.sum()
+    torch.testing.assert_close(aug.transform_points(point, (80, 60))[0, 0], center, atol=0.1, rtol=0)
+
+
 """
 Preprocessing.
 """
@@ -292,3 +328,91 @@ def test_load_images(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(FileNotFoundError):
         load_images(tmp_path / "empty")
+
+
+def _marker_grid() -> torch.Tensor:
+    y, x = torch.meshgrid(torch.arange(40.0, 220, 40), torch.arange(40.0, 300, 40), indexing="ij")
+    return torch.stack([x.flatten(), y.flatten()], dim=-1)[None]
+
+
+def _advanced_cfg(**kwargs) -> MarkerImageCfg:
+    """Advanced rendering with only the contact effects, plus ``kwargs``."""
+    return MarkerImageCfg(**{"advanced": True, "variation": False, "speckle": False, "fringes": False, **kwargs})
+
+
+def _dot_areas(motion: torch.Tensor, cfg: MarkerImageCfg, height_map: torch.Tensor | None = None) -> torch.Tensor:
+    image = render_marker_image(motion, torch.ones(len(motion), 240, 320, 3), (320, 240), cfg, height_map)
+    return (1.0 - image[..., 0]).sum(dim=(1, 2))
+
+
+def test_marker_strain():
+    initial = _marker_grid()
+    shifted = torch.stack([initial, initial + 5.0], dim=1)
+    torch.testing.assert_close(marker_strain(shifted), torch.zeros(1, initial.shape[1], 2, 2), atol=1e-4, rtol=0)
+    scaled = torch.stack([initial, 1.1 * initial], dim=1)
+    torch.testing.assert_close(
+        marker_strain(scaled), (0.1 * torch.eye(2)).expand(1, initial.shape[1], 2, 2), atol=1e-4, rtol=0
+    )
+
+
+def test_render_marker_image_contact_effects():
+    initial = _marker_grid()
+    rest = torch.stack([initial, initial], dim=1)
+    cfg = _advanced_cfg()
+    flat, indented = torch.zeros(1, 24, 32), torch.full((1, 24, 32), -2.0)
+    area = _dot_areas(rest, cfg, flat)
+    assert _dot_areas(rest, cfg, indented) > 1.2 * area
+    assert _dot_areas(torch.stack([initial, 1.15 * initial - 24.0], dim=1), cfg, flat) > 1.2 * area
+    # disabled
+    cfg = _advanced_cfg(indentation_growth=0.0)
+    torch.testing.assert_close(_dot_areas(rest, cfg, indented), area)
+
+
+def test_render_marker_image_variation():
+    initial = _marker_grid()
+    motion = torch.stack([initial, initial], dim=1).repeat(2, 1, 1, 1)
+    images = torch.ones(2, 240, 320, 3)
+    plain = render_marker_image(motion, images, (320, 240), _advanced_cfg())
+    varied = render_marker_image(motion, images, (320, 240), _advanced_cfg(variation=True))
+    assert not torch.allclose(plain, varied)
+    # the same in all envs and frames, independent of the global random state
+    torch.testing.assert_close(varied[0], varied[1])
+    torch.rand(10)
+    torch.testing.assert_close(render_marker_image(motion, images, (320, 240), _advanced_cfg(variation=True)), varied)
+    # in chunks
+    torch.testing.assert_close(render_marker_image(motion, images, (320, 240), _advanced_cfg(), chunk_size=1), plain)
+
+
+def test_render_marker_image_speckle_and_fringes():
+    motion = torch.tensor([[[[100.0, 100.0]], [[100.0, 100.0]]]])
+    images = torch.full((1, 240, 320, 3), 0.5)
+    plain = render_marker_image(motion, images, (320, 240), _advanced_cfg())
+
+    speckled = render_marker_image(motion, images, (320, 240), _advanced_cfg(speckle=True))
+    # specks only brighten the inside of the dot
+    assert (speckled >= plain - 1e-6).all() and (speckled - plain).max() > 0.05
+    torch.testing.assert_close(speckled[0, :90], plain[0, :90])
+
+    fringed = render_marker_image(motion, images, (320, 240), _advanced_cfg(fringes=True))
+    # red is dimmed below the dot, green left of it, blue above it
+    for channel, (x, y) in enumerate(((100, 109), (91, 100), (100, 91))):
+        assert fringed[0, y, x, channel] < 0.47
+        assert fringed[0, 200 - y, 200 - x, channel] > 0.49
+    # the center of the dot keeps its color
+    torch.testing.assert_close(fringed[0, 100, 100], plain[0, 100, 100])
+
+
+def test_render_marker_image_plain():
+    initial = _marker_grid()
+    rest = torch.stack([initial, initial], dim=1)
+    stretched = torch.stack([initial, 1.15 * initial - 24.0], dim=1)
+    indented = torch.full((1, 24, 32), -2.0)
+    # no contact effects, variation, speckle or fringes
+    area = _dot_areas(rest, MarkerImageCfg())
+    torch.testing.assert_close(_dot_areas(rest, MarkerImageCfg(), indented), area)
+    torch.testing.assert_close(_dot_areas(stretched, MarkerImageCfg()), area, rtol=0.01, atol=0)
+    images = torch.ones(1, 240, 320, 3)
+    torch.testing.assert_close(
+        render_marker_image(rest, images, (320, 240), MarkerImageCfg()),
+        render_marker_image(rest, images, (320, 240), _advanced_cfg()),
+    )

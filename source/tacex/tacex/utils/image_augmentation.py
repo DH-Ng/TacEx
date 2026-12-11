@@ -1,4 +1,17 @@
-"""Batched augmentation of tactile RGB images, e.g. for domain randomization."""
+"""Batched augmentation of tactile images, e.g. for domain randomization.
+
+This randomizes the sensor camera: how it is mounted and what its images look like.
+The markers of the gel and the errors of a marker tracker are randomized by :class:`~tacex.utils.markers.MarkerAugmentation`.
+
+What changes which output of the GelSight sensor:
+
+* ``tactile_rgb`` (image): everything in this module, set with ``GelSightSensorCfg.tactile_image_augmentation``.
+* ``marker_motion_image`` (image of the marker dots): the same augmentation as ``tactile_rgb``. In addition, the dots
+  are drawn at positions with the offset, rotation and position noise of
+  :class:`~tacex.utils.markers.MarkerAugmentationCfg`.
+* ``marker_motion`` (marker positions, not an image): :class:`~tacex.utils.markers.MarkerAugmentation`. From this
+  module, only shift, rotation and scale apply (:meth:`TactileImageAugmentation.transform_points`).
+"""
 
 from __future__ import annotations
 
@@ -17,6 +30,7 @@ class TactileImageAugmentationCfg:
     Each env draws its own values, which are kept until the env is reset (see
     :meth:`TactileImageAugmentation.reset`). Only the noise changes from call to call.
 
+    All of them change images. Shift, rotation and scale are geometric and therefore also move marker positions.
     Colors refer to images with values in [0, 1].
     """
 
@@ -45,7 +59,9 @@ class TactileImageAugmentationCfg:
 
 
 class TactileImageAugmentation:
-    """Augments batches of tactile RGB images with per-env random parameters.
+    """Augments batches of RGB images (tactile RGB or marker images) with per-env random parameters.
+
+    :meth:`__call__` is for images, :meth:`transform_points` for marker positions.
 
     The input is not modified, so the sensor's output buffer can be passed directly:
 
@@ -61,8 +77,9 @@ class TactileImageAugmentation:
         # in _get_observations
         obs = augmentation(self.gsmini.data.output["tactile_rgb"])
 
-    The geometric augmentations (shift, rotation, scale) only move the image, not other outputs such as marker
-    positions or contact maps. Pixels from outside the image repeat the border.
+    :meth:`__call__` only changes the image passed in. After a geometric augmentation (shift, rotation, scale), use
+    :meth:`transform_points` to move marker positions along with it (the sensor does this itself). Contact maps are
+    not moved. Pixels from outside the image repeat the border.
 
     Random numbers come from torch's global generator, i.e. they are reproducible with ``torch.manual_seed``.
     """
@@ -97,7 +114,7 @@ class TactileImageAugmentation:
             values[index] = low + torch.rand_like(values[index]) * (high - low)
 
     def __call__(self, images: torch.Tensor) -> torch.Tensor:
-        """Augments the images.
+        """Augments the images (``tactile_rgb`` or ``marker_motion_image``).
 
         Args:
             images: Float images (num_envs, height, width, 3) with values in [0, 1], one per env.
@@ -113,7 +130,7 @@ class TactileImageAugmentation:
         # (N, 3, H, W); a copy, so that the input is never modified
         out = images.permute(0, 3, 1, 2).clone()
 
-        if any(name in params for name in ("shift_x_px", "shift_y_px", "rotation_deg", "scale")):
+        if self.is_geometric:
             out = self._transform(out, params)
         if "blur_sigma_px" in params:
             out = self._blur(out, params["blur_sigma_px"])
@@ -133,6 +150,41 @@ class TactileImageAugmentation:
         if "noise_std" in params:
             out = out + params["noise_std"][:, None, None, None] * torch.randn_like(out)
         return out.clamp(0.0, 1.0).permute(0, 2, 3, 1)
+
+    @property
+    def is_geometric(self) -> bool:
+        """Whether the augmentation moves the picture (contact imprint, shading, marker dots), i.e. shift, rotation or
+        scale are enabled.
+
+        If True, pixel positions such as markers have to be moved with :meth:`transform_points` to still match the
+        augmented image. If False, only the pixel values change (color, blur, noise) and positions stay valid.
+        """
+        return any(name in self.parameters for name in ("shift_x_px", "shift_y_px", "rotation_deg", "scale"))
+
+    def transform_points(self, points: torch.Tensor, img_res: tuple[int, int]) -> torch.Tensor:
+        """Moves marker positions (or other points) like :meth:`__call__` moves the image content (scale, rotation,
+        shift). Color, blur and noise do not affect positions.
+
+        Args:
+            points: (num_envs, ..., 2) as (x, y) pixel indices of images of size ``img_res``. Not modified.
+            img_res: (width, height) of the augmented images.
+        """
+        # one value per env, broadcast over the point dimensions
+        params = {
+            name: values.to(points).view(-1, *([1] * (points.ndim - 2)))
+            for name, values in self.parameters.items()
+            if name in ("shift_x_px", "shift_y_px", "rotation_deg", "scale")
+        }
+        center = points.new_tensor([(img_res[0] - 1) / 2, (img_res[1] - 1) / 2])
+        x, y = (points - center).unbind(-1)
+        angle = params.get("rotation_deg", points.new_zeros(())) * (math.pi / 180.0)
+        scale = params.get("scale", 1.0)
+        cos, sin = torch.cos(angle) * scale, torch.sin(angle) * scale
+        out = torch.stack((cos * x - sin * y, sin * x + cos * y), dim=-1) + center
+        for axis, name in enumerate(("shift_x_px", "shift_y_px")):
+            if name in params:
+                out[..., axis] += params[name]
+        return out
 
     def _transform(self, images: torch.Tensor, params: dict[str, torch.Tensor]) -> torch.Tensor:
         """Zooms and rotates around the center, then shifts (N, 3, H, W) (bilinear, border repeated)."""

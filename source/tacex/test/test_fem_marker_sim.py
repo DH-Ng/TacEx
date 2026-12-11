@@ -165,6 +165,12 @@ def test_marker_grid(run):
     assert nn.max() < 1.5 * spacing_px, "holes in the grid"
 
 
+def test_marker_order_is_stable(run):
+    # without noise and lost markers, the initial positions are the same in every call
+    for step in run["steps"]:
+        np.testing.assert_allclose(step["markers"][0], run["markers_start"][0], atol=1e-4)
+
+
 def test_markers_move_only_under_contact(run):
     def motion(step):
         init, curr = step["markers"]

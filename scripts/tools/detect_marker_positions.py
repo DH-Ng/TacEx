@@ -5,7 +5,10 @@ gsrobotics). The result is a JSON file for the GelSight sensor config, used by t
 
     python scripts/tools/detect_marker_positions.py markers.png --rows 7 --cols 9
 
-    sensor_cfg = sensor_cfg.replace(marker_positions="path/to/markers_positions.json")
+    sensor_cfg.marker_cfg.positions = "path/to/markers_positions.json"
+
+The sensor cfg also takes the image itself (detected with the default ``--darkness``); this script is for checking
+the result and for images which need another threshold.
 
 A second image with the detected markers and their indices is written next to it: check it. The positions are ordered
 row by row, from the top left to the bottom right.
@@ -14,65 +17,19 @@ Needs only numpy and OpenCV (no simulator).
 """
 
 import argparse
+import importlib.util
 import json
+import numpy as np
 from pathlib import Path
 
 import cv2
-import numpy as np
 
-
-def detect_markers(image: np.ndarray, darkness: float = 0.75, min_area_fraction: float = 0.3) -> np.ndarray:
-    """Centers (M, 2) as (x, y) pixels of the dark markers in a tactile image (H, W, 3), ordered row by row.
-
-    A pixel belongs to a marker if its brightest channel is below ``darkness`` times the mean around it. Blobs smaller
-    than ``min_area_fraction`` times (or larger than 3 times) the typical marker are ignored. The center of a marker is
-    weighted by how dark its pixels are, which gives sub pixel positions.
-    """
-    scale = image.shape[1] / 320.0
-    brightness = image.max(axis=2).astype(np.float32) if image.ndim == 3 else image.astype(np.float32)
-    local_mean = cv2.GaussianBlur(brightness, (0, 0), 20.0 * scale)
-    dark = (brightness < darkness * local_mean).astype(np.uint8)
-    # close bright reflections inside the markers, remove single noise pixels
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    dark = cv2.morphologyEx(cv2.morphologyEx(dark, cv2.MORPH_CLOSE, kernel), cv2.MORPH_OPEN, kernel)
-
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
-    areas = stats[1:, cv2.CC_STAT_AREA]
-    candidates = areas[areas >= 8 * scale**2]
-    if len(candidates) == 0:
-        return np.zeros((0, 2))
-    typical = np.median(candidates)
-
-    weight = np.clip(local_mean - brightness, 0.0, None)
-    centers = []
-    for label in range(1, num):
-        area = stats[label, cv2.CC_STAT_AREA]
-        if not max(8 * scale**2, min_area_fraction * typical) <= area <= 3 * typical:
-            continue
-        y, x = np.nonzero(labels == label)
-        w = weight[y, x] + 1e-6
-        centers.append((np.average(x, weights=w), np.average(y, weights=w)))
-    return sort_row_major(np.array(centers).reshape(-1, 2))
-
-
-def sort_row_major(points: np.ndarray) -> np.ndarray:
-    """Points (M, 2) of a (slightly rotated) grid, ordered row by row from the top left."""
-    if len(points) < 3:
-        return points[np.lexsort((points[:, 0], points[:, 1]))]
-    offsets = points[None, :, :] - points[:, None, :]
-    distance = np.linalg.norm(offsets, axis=-1)
-    np.fill_diagonal(distance, np.inf)
-    nearest = offsets[np.arange(len(points)), distance.argmin(axis=1)]
-    spacing = np.median(distance.min(axis=1))
-    # rotation of the grid: angle of the neighbor directions, which repeats every 90 degrees
-    angles = 4.0 * np.arctan2(nearest[:, 1], nearest[:, 0])
-    angle = np.arctan2(np.sin(angles).mean(), np.cos(angles).mean()) / 4.0
-    upright = points @ np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
-
-    order = np.argsort(upright[:, 1])
-    breaks = np.nonzero(np.diff(upright[order, 1]) > spacing / 2)[0] + 1
-    rows = [row[np.argsort(upright[row, 0])] for row in np.split(order, breaks)]
-    return points[np.concatenate(rows)]
+# loaded by path: importing the tacex package would need Isaac Lab
+MODULE = Path(__file__).parents[2] / "source" / "tacex" / "tacex" / "utils" / "marker_detection.py"
+spec = importlib.util.spec_from_file_location("marker_detection", MODULE)
+marker_detection = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(marker_detection)
+detect_markers = marker_detection.detect_markers
 
 
 def main():
@@ -82,6 +39,7 @@ def main():
     parser.add_argument("--darkness", type=float, default=0.75, help="Marker threshold relative to the surroundings.")
     parser.add_argument("--rows", type=int, help="Expected marker rows (checked together with --cols).")
     parser.add_argument("--cols", type=int, help="Expected marker columns.")
+    parser.add_argument("--fit", action="store_true", help="Also fit size and color of the dots (needs scipy).")
     args = parser.parse_args()
 
     image = cv2.imread(str(args.image))
@@ -93,6 +51,12 @@ def main():
     expected = args.rows * args.cols if args.rows and args.cols else None
     if len(positions) == 0 or (expected is not None and len(positions) != expected):
         raise SystemExit(f"Expected {expected or 'at least 1'} markers: adjust --darkness. Nothing written.")
+
+    if args.fit:
+        values = marker_detection.fit_marker_appearance(image, positions)
+        print("Dot appearance, for sensor_cfg.marker_cfg.image:")
+        for name, value in values.items():
+            print(f"    {name} = {value}")
 
     output = args.output or args.image.with_name(f"{args.image.stem}_positions.json")
     data = {"img_res": [width, height], "positions": np.round(positions, 2).tolist()}

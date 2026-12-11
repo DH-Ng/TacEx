@@ -30,19 +30,23 @@ simulation_app = AppLauncher(headless=True, enable_cameras=True).app
 
 """Rest everything follows."""
 
+import numpy as np
 import torch
 
+import cv2
 import pytest
 import warp as wp
 
 import isaaclab.sim as sim_utils
 
-from tacex import GelSightLatencyCfg, GelSightSensor, GelSightSensorCfg
+from tacex import GelMarkerCfg, GelSightLatencyCfg, GelSightSensor, GelSightSensorCfg
 from tacex.simulation_approaches.contact import ContactRandomizationCfg, ContactSimulatorCfg
+from tacex.simulation_approaches.experimental.pix2pix import Pix2PixSimulator
 from tacex.simulation_approaches.fots import FOTSMarkerSimulator
 from tacex.simulation_approaches.gpu_taxim import TaximSimulator
-from tacex.simulation_approaches.pix2pix import Pix2PixSimulator
 from tacex.simulation_approaches.tacsl.tacsl_sim import TacSLSimulator  # not via the package: no silent ImportError
+from tacex.utils import TactileImageAugmentation
+from tacex.utils import render_marker_image
 
 from tacex_assets.sensors.gelsight_mini import (
     GELSIGHT_MINI_PIX2PIX_CFG,
@@ -102,7 +106,7 @@ SENSOR_CFGS: dict[str, GelSightSensorCfg] = {
         GELSIGHT_MINI_TAXIM_FOTS_CFG,
         "fots",
         marker_motion_sim_cfg=GELSIGHT_MINI_TAXIM_FOTS_CFG.marker_motion_sim_cfg.replace(frame_transformer_cfg=None),
-        data_types=["tactile_rgb", "marker_motion", "height_map"],
+        data_types=["tactile_rgb", "marker_motion", "marker_motion_image", "height_map"],
     ),
 }
 
@@ -121,6 +125,16 @@ CONTACT_CFG = _cfg(
     optical_sim_cfg=None,
     compute_indentation_depth_class="default",
     contact_sim_cfg=ContactSimulatorCfg(threshold_mm=0.2, device=DEVICE),
+)
+
+# fixed ranges, so that the expected outputs are known
+AUGMENTATION_CFG = _cfg(
+    SENSOR_CFGS["fots"],
+    "augmentation",
+    marker_cfg=GelMarkerCfg(augmentation=GelMarkerCfg.MarkerAugmentationCfg(offset_y_px=(3.0, 3.0))),
+    tactile_image_augmentation=GelSightSensorCfg.TactileImageAugmentationCfg(
+        brightness=(0.1, 0.1), shift_x_px=(5.0, 5.0)
+    ),
 )
 
 OPTICAL_APPROACHES = {"taxim": TaximSimulator, "pix2pix": Pix2PixSimulator, "tacsl": TacSLSimulator}
@@ -184,9 +198,12 @@ def scene():
     _build_group(len(SENSOR_CFGS), "latency", LATENCY_CFG)
     _build_group(len(SENSOR_CFGS) + 1, "contact", CONTACT_CFG)
 
+    _build_group(len(SENSOR_CFGS) + 2, "augmentation", AUGMENTATION_CFG)
+
     sensors = {group: GelSightSensor(cfg) for group, cfg in SENSOR_CFGS.items()}
     latency_sensor = GelSightSensor(LATENCY_CFG)
     contact_sensor = GelSightSensor(CONTACT_CFG)
+    augmentation_sensor = GelSightSensor(AUGMENTATION_CFG)
     sim.reset()
     for _ in range(NUM_WARMUP_STEPS):
         sim.step()
@@ -195,6 +212,7 @@ def scene():
 
     extra_sensors["latency"] = latency_sensor
     extra_sensors["contact"] = contact_sensor
+    extra_sensors["augmentation"] = augmentation_sensor
     yield sim, sensors
     # no stage teardown, see module docstring
 
@@ -336,11 +354,62 @@ def test_fots_reset_is_per_env(scene):
     assert after.data_ptr() == buffer.data_ptr()
     # reset env: current markers back at the initial positions, trajectory cleared
     assert torch.allclose(after[reset_env, 1], after[reset_env, 0])
-    assert sensor._data.output["traj"][reset_env] == []
+    assert sensor.marker_motion_simulator._trajectories[reset_env] == []
     # other envs untouched
     assert (after[kept_env] == SENTINEL).all(), "reset wrote into an env that was not reset"
     assert torch.equal(after[NO_CONTACT_ENV], before[NO_CONTACT_ENV])
-    assert len(sensor._data.output["traj"][kept_env]) > 0
+    assert len(sensor.marker_motion_simulator._trajectories[kept_env]) > 0
+
+
+def test_marker_motion_image(scene):
+    sim, _ = scene
+    sensor = scene[1]["fots"]
+    _refresh(sim, sensor)
+
+    output = sensor.data.output
+    image, tactile_rgb = output["marker_motion_image"], output["tactile_rgb"]
+    assert image.shape == tactile_rgb.shape
+    # dots of the configured color at the current positions, the image is unchanged elsewhere
+    res = sensor.cfg.marker_motion_sim_cfg.tactile_img_res
+    x, y = output["marker_motion"][0, 1].round().long().unbind(-1)
+    inside = (x >= 0) & (x < res[0]) & (y >= 0) & (y < res[1])
+    assert inside.any()
+    color = image.new_tensor(sensor.cfg.marker_cfg.image.color)
+    assert (image[0, y[inside], x[inside]] - color).abs().max() < 0.02
+    torch.testing.assert_close(image[:, 0, 0], tactile_rgb[:, 0, 0])
+
+    # a reset env shows the markers without contact
+    sensor.reset(torch.tensor([0], device=DEVICE))
+    motion = output["marker_motion"][:1]
+    torch.testing.assert_close(motion[:, 0], motion[:, 1])
+    expected = render_marker_image(motion, output["tactile_rgb"][:1], res, sensor.cfg.marker_cfg.image)
+    torch.testing.assert_close(output["marker_motion_image"][:1], expected)
+
+
+def test_marker_image_is_fitted(tmp_path):
+    image = np.full((240, 320, 3), 150, np.uint8)
+    for y in range(30, 240, 40):
+        for x in range(30, 320, 40):
+            cv2.circle(image, (x, y), 8, (40, 40, 40), -1, cv2.LINE_AA)
+    path = str(tmp_path / "markers.png")
+    cv2.imwrite(path, image)
+    default = GelMarkerCfg().image
+
+    def create(**marker_cfg):
+        cfg = SENSOR_CFGS["fots"].replace(marker_cfg=GelMarkerCfg(positions=path, **marker_cfg))
+        sensor = GelSightSensor(cfg)
+        # the given cfg is not modified
+        assert cfg.marker_cfg.image.radius_px == default.radius_px
+        return sensor.cfg.marker_cfg.image
+
+    assert abs(create().radius_px - 8.2) < 0.5
+    assert create(fit_image=False).radius_px == default.radius_px
+
+
+def test_marker_motion_image_requires_marker_motion():
+    cfg = LATENCY_CFG.replace(data_types=["marker_motion_image"], latency=None)
+    with pytest.raises(RuntimeError, match="marker_motion"):
+        GelSightSensor(cfg)
 
 
 """
@@ -405,6 +474,57 @@ def test_latency_unknown_data_type_raises():
     cfg = LATENCY_CFG.replace(latency=GelSightLatencyCfg(data_types=["marker_motion"]))
     with pytest.raises(ValueError, match="marker_motion"):
         GelSightSensor(cfg)
+
+
+"""
+Augmentation.
+"""
+
+
+def test_sensor_augmentation(scene):
+    sim, _ = scene
+    sensor = extra_sensors["augmentation"]
+    offset = torch.tensor([0.0, 3.0], device=DEVICE)
+    # fixed ranges: the same transform as the one of the sensor
+    augment = TactileImageAugmentation(sensor.cfg.tactile_image_augmentation, NUM_ENVS, DEVICE)
+
+    def check():
+        output = sensor.data.output
+        motion, rgb = sensor.get_clean_output("marker_motion"), sensor.get_clean_output("tactile_rgb")
+        # marker offset, then the shift of the image augmentation (in pixels of the image)
+        res = sensor.cfg.marker_motion_sim_cfg.tactile_img_res
+        shift = offset.new_tensor([5.0 * res[0] / rgb.shape[2], 0.0])
+        torch.testing.assert_close(output["marker_motion"], motion + offset + shift)
+        torch.testing.assert_close(output["tactile_rgb"], augment(rgb))
+        image = render_marker_image(motion + offset, rgb, res, sensor.cfg.marker_cfg.image)
+        torch.testing.assert_close(output["marker_motion_image"], augment(image))
+
+    # repeated updates do not add up the augmentation
+    for _ in range(3):
+        _refresh(sim, sensor)
+        check()
+
+    sensor.reset(env_ids=[CONTACT_ENVS[0]])
+    check()
+    # an update of the other envs keeps the augmented no-contact state of the reset env
+    sensor._update_buffers_impl(wp.from_torch(torch.tensor([True, False, True], device=DEVICE)))
+    check()
+
+
+def test_sensor_augmentation_requires_output():
+    cfg = LATENCY_CFG.replace(
+        data_types=["height_map"],
+        latency=None,
+        tactile_image_augmentation=GelSightSensorCfg.TactileImageAugmentationCfg(),
+    )
+    with pytest.raises(RuntimeError, match="tactile_image_augmentation"):
+        GelSightSensor(cfg)
+
+
+def test_sensor_augmentation_rejects_double_shift():
+    marker_cfg = GelMarkerCfg(augmentation=GelMarkerCfg.MarkerAugmentationCfg(offset_x_px=(1.0, 1.0)))
+    with pytest.raises(RuntimeError, match="twice"):
+        GelSightSensor(AUGMENTATION_CFG.replace(marker_cfg=marker_cfg))
 
 
 """
