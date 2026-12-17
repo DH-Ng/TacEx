@@ -160,6 +160,7 @@ class TacSLSimulator(GelSightSimulator):
             physics_sim_view=sim_utils.SimulationContext.instance().physics_manager.get_physics_sim_view(),
         )
         self._force_field._initialize_force_field()
+        self._initialize_image_orientation(elastomer_prims[0])
 
         markers = self.sensor.cfg.marker_cfg.get_positions()
         if markers is not None:
@@ -171,15 +172,13 @@ class TacSLSimulator(GelSightSimulator):
         zeros = torch.zeros((1, num_pts), device=self._device)
         self._rest_force_image = self._render_force_images(zeros, zeros[..., None].expand(-1, -1, 2))[0]
 
-    def _initialize_markers(self, elastomer_prim, positions: np.ndarray, img_res: tuple[int, int]):
-        """Projects the tactile points into the sensor camera (from the poses authored in USD, the camera is rigidly
-        mounted to the gelpad) and sets up the averaging around the markers."""
-        ff_cfg = self.cfg.force_field
-        cam_cfg = self.sensor.cfg.sensor_camera_cfg
-        camera_expr = f"{self.sensor.cfg.prim_path}/{cam_cfg.prim_name}"
+    def _camera_in_body(self, elastomer_prim) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Image right, image down, view direction and position of the sensor camera in the elastomer body frame (from
+        the poses authored in USD, the camera is rigidly mounted to the gelpad)."""
+        camera_expr = f"{self.sensor.cfg.prim_path}/{self.sensor.cfg.sensor_camera_cfg.prim_name}"
         camera_prim = sim_utils.find_first_matching_prim(camera_expr)
         if camera_prim is None:
-            raise RuntimeError(f"TacSL marker force: no sensor camera found at '{camera_expr}'.")
+            raise RuntimeError(f"TacSL force field: no sensor camera found at '{camera_expr}'.")
         cache = UsdGeom.XformCache()
         body_tf = Gf.Transform(cache.GetLocalToWorldTransform(elastomer_prim))
         body_pose = Gf.Matrix4d().SetRotate(body_tf.GetRotation()).SetTranslateOnly(body_tf.GetTranslation())
@@ -187,9 +186,34 @@ class TacSLSimulator(GelSightSimulator):
         cam_in_body = cache.GetLocalToWorldTransform(camera_prim) * body_pose.GetInverse()
         cam_in_body = torch.tensor(np.array(cam_in_body), dtype=torch.float32, device=self._device)
         axes = torch.nn.functional.normalize(cam_in_body[:3, :3], dim=-1)
-        right, down, view = axes[0], -axes[1], -axes[2]
+        return axes[0], -axes[1], -axes[2], cam_in_body[3, :3]
 
-        rel = self._force_field._tactile_pos_local - cam_in_body[3, :3]
+    def _initialize_image_orientation(self, elastomer_prim):
+        """Orients the force field image like the camera image: which tactile point is drawn where, and the shear
+        directions. Only turns and mirrors the grid (nearest multiple of 90 deg)."""
+        rows, cols = self.cfg.force_field.tactile_array_size
+        right, down, _, _ = self._camera_in_body(elastomer_prim)
+        # image (down, right) in terms of the (rows, cols) grid axes
+        grid_to_image = torch.stack([down, right])[:, self._force_field.grid_axes]
+        point_ids = torch.arange(rows * cols, device=self._device).view(rows, cols)
+        if grid_to_image[0, 1].abs() > grid_to_image[0, 0].abs():
+            point_ids = point_ids.T
+            grid_to_image = grid_to_image * (1.0 - torch.eye(2, device=self._device))
+        else:
+            grid_to_image = grid_to_image * torch.eye(2, device=self._device)
+        grid_to_image = grid_to_image.sign()
+        flips = [dim for dim in (0, 1) if grid_to_image[dim].sum() < 0]
+        self._image_point_ids = point_ids.flip(flips)
+        self._shear_to_image = grid_to_image @ self._force_field.shear_to_grid
+
+    def _initialize_markers(self, elastomer_prim, positions: np.ndarray, img_res: tuple[int, int]):
+        """Projects the tactile points into the sensor camera (from the poses authored in USD, the camera is rigidly
+        mounted to the gelpad) and sets up the averaging around the markers."""
+        ff_cfg = self.cfg.force_field
+        cam_cfg = self.sensor.cfg.sensor_camera_cfg
+        right, down, view, cam_pos = self._camera_in_body(elastomer_prim)
+
+        rel = self._force_field._tactile_pos_local - cam_pos
         distance = rel @ view
         if (distance <= 0).any():
             raise RuntimeError("TacSL marker force: tactile points lie behind the sensor camera.")
@@ -322,24 +346,24 @@ class TacSLSimulator(GelSightSimulator):
             out[:] = images.to(out.device)
 
     def _render_force_images(self, normal_force: torch.Tensor, shear_force: torch.Tensor) -> torch.Tensor:
-        """RGB images (B, rows * res, cols * res, 3) in [0, 1] of the forces (B, P) and (B, P, 2).
+        """RGB images (B, H, W, 3) in [0, 1] of the forces (B, P) and (B, P, 2).
 
         With markers (sensor cfg ``marker_cfg.positions``): one arrow per marker showing :meth:`compute_marker_force`, of size
         (B, marker image height, width, 3).
 
-        Else one arrow per tactile point, with (rows, cols) = ``force_field.tactile_array_size``: rows and cols follow
-        the first and second in-plane axis of the elastomer body frame. The arrow is the shear force, in the image
-        directions of those axes; its color goes from green (no normal force) to red (``vis_normal_force_max``).
+        Else one arrow per tactile point, laid out like the camera image: (H, W) is ``vis_cell_size`` times
+        ``force_field.tactile_array_size``, swapped if its first axis is horizontal in the camera image. The arrow is the
+        shear force, in camera image directions; its color goes from green (no normal force) to red (``vis_normal_force_max``).
         """
         ff_cfg = self.cfg.force_field
         if self._marker_pos is not None:
             return self._draw_markers(self.compute_marker_force(normal_force, shear_force))
-        shape = (len(normal_force), *ff_cfg.tactile_array_size)
+        point_ids = self._image_point_ids
         # tactile frame -> image directions (down, right)
-        shear = (shear_force @ self._force_field.shear_to_grid.T).view(*shape, 2)
+        shear = (shear_force @ self._shear_to_image.T)[:, point_ids]
         return draw_force_field(
             # the normal force is negative (it points into the gelpad), the color uses its magnitude
-            (normal_force.abs() / ff_cfg.vis_normal_force_max).clamp(max=1.0).view(shape),
+            (normal_force.abs() / ff_cfg.vis_normal_force_max).clamp(max=1.0)[:, point_ids],
             shear / ff_cfg.vis_shear_force_per_cell,
             cell_size=ff_cfg.vis_cell_size,
             max_arrow_cells=ff_cfg.vis_max_arrow_cells,
@@ -460,6 +484,7 @@ class _TacSLForceField(VisuoTactileSensor):
         # TacSL's debug visualization checks it to update the buffers itself, which the GelSight sensor does here
         self._is_initialized = False
         self.num_tactile_points = 0
+        self.grid_axes = None  # body frame axes of the grid's (rows, cols)
         self.shear_to_grid = None  # (2, 2): shear in the tactile frame -> along the (rows, cols) grid axes
 
     def __del__(self):
@@ -574,6 +599,7 @@ class _TacSLForceField(VisuoTactileSensor):
         rot[a, 0] = -1.0  # x = -e_a
         rot[b, 1] = -tip_sign  # y = -sign * e_b  (keeps the frame right-handed)
         rot[slim_axis, 2] = tip_sign  # z = sign * e_slim
+        self.grid_axes = axes
         self.shear_to_grid = torch.tensor(rot[axes, :2], dtype=torch.float32, device=self._device)
         quat = math_utils.quat_from_matrix(torch.tensor(rot, dtype=torch.float32, device=self._device))
         self._tactile_quat_local = quat.unsqueeze(0).repeat(self.num_tactile_points, 1)

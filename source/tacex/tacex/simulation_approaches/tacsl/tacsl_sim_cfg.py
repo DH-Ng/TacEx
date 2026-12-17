@@ -35,8 +35,11 @@ class TacSLForceFieldCfg:
     computed (forces stay zero).
     """
 
-    tactile_array_size: tuple[int, int] = (20, 25)
-    """Number of tactile points (rows, cols)."""
+    tactile_array_size: tuple[int, int] = (25, 20)
+    """Number of tactile points (rows, cols), along the first and second in-plane axis of the gelpad body frame.
+
+    The default fits the GelSight Mini: 25 along its long side (x, horizontal in the tactile image), 20 along y.
+    """
 
     tactile_margin: float = 0.002
     """Margin (m) between the outermost tactile points and the gelpad mesh edges."""
@@ -71,7 +74,8 @@ class TacSLForceFieldCfg:
     """Force field image: shear force drawn as an arrow one tactile point spacing long."""
 
     vis_cell_size: int = 16
-    """Force field image: size (px) of one tactile point, i.e. the image has (rows, cols) * vis_cell_size pixels.
+    """Force field image: size (px) of one tactile point, i.e. the image has (rows, cols) * vis_cell_size pixels,
+    swapped to (cols, rows) if needed to match the camera image.
     Small images are much faster to draw."""
 
     vis_max_arrow_cells: float = 2.0

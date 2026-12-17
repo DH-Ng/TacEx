@@ -89,7 +89,7 @@ TACSL_SIM_CFG = GELSIGHT_MINI_TACSL_SIM_CFG.replace(
         elastomer_prim_path_expr="/World/envs/env_.*/Robot/gelsight_mini_gelpad",
         contact_object_prim_path_expr="/World/envs/env_.*/ball",
         contact_normal_local=(0.0, 0.0, 1.0),  # gelpad mesh spans local z 0..4 mm, contact surface at +z
-        tactile_array_size=(20, 25),
+        tactile_array_size=(25, 20),  # points along gelpad x (long side, image width), y
         tactile_margin=0.002,
     ),
 )
