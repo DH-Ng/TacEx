@@ -53,6 +53,7 @@ Results: ``scripts/benchmarking/tactile_sim_performance/logs/uipc_attachment/<ti
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import itertools
 import json
@@ -129,13 +130,17 @@ def parse_args():
 Worker: one (attachment, coupling, object) run in its own Isaac Sim process.
 """
 
+_SIMULATION = contextlib.ExitStack()
+"""Holds the launched app of a worker process (closing on function return would end it early)."""
+
 
 def run_worker(args):
-    from isaaclab.app import AppLauncher
+    from isaaclab.app import launch_simulation
 
-    simulation_app = AppLauncher(
-        headless=not args.debug_vis, enable_cameras=True
-    ).app  # cameras: loads omni.ui (tacex_uipc)
+    _SIMULATION.enter_context(launch_simulation(None, {"headless": not args.debug_vis, "enable_cameras": True}))  # cameras: loads omni.ui (tacex_uipc)
+    import omni.kit.app
+
+    simulation_app = omni.kit.app.get_app()
 
     import numpy as np
     import torch

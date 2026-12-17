@@ -10,9 +10,10 @@ Usage:
 """
 
 import argparse
+import contextlib
 import os
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="TacEx-Factory-Uipc-PegInsert-Direct-Tactile-v0")
@@ -26,9 +27,13 @@ parser.add_argument("--lookat_z", type=float, default=-0.012, help="Look-at heig
 parser.add_argument("--resolution", type=int, nargs=2, default=[1500, 930])
 parser.add_argument("--sensor", default="left", choices=["left", "right"], help="Sensor shown in the inset.")
 parser.add_argument("--seed", type=int, default=0)
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args = parser.parse_args()
-app = AppLauncher(args).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args))
+import omni.kit.app
+
+app = omni.kit.app.get_app()
 
 import gymnasium as gym
 import numpy as np
@@ -166,4 +171,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    app.close()
+    simulation.close()

@@ -12,9 +12,12 @@ Nothing moves, so every tactile point's penetration depth is known analytically:
 Run with the Isaac Lab python:  python -m pytest source/tacex/test/test_tacsl_force_field.py -v
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
 
-simulation_app = AppLauncher(headless=True, enable_cameras=True).app
+from isaaclab.app import launch_simulation
+
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 
@@ -272,7 +275,8 @@ def test_force_field_image(scene):
     cell = simulator.cfg.force_field.vis_cell_size
 
     images = sensor.data.output["force_field_image"]
-    assert images.shape == (NUM_ENVS, rows * cell, cols * cell, 3)
+    # body x (grid rows) is horizontal in the camera image
+    assert images.shape == (NUM_ENVS, cols * cell, rows * cell, 3)
     assert images.min() == 0 and images.max() <= 1
     assert images[CONTACT_ENVS[0], ..., 0].max() > 0.5, "no red (normal force) in a contact env"
     no_contact = images[NO_CONTACT_ENV]
@@ -292,6 +296,15 @@ def test_force_field_image(scene):
     outward = pts.view(-1, 3)[:, :2] - pts.view(-1, 3)[:, :2].mean(0)  # sphere is centered on the grid
     in_contact = out["penetration_depth"][CONTACT_ENVS[0]] > 0
     assert ((shear * outward).sum(-1)[in_contact] > 0).all()
+
+    # the image is laid out like the camera image: points move right along its width and down along its height
+    right, down, _, _ = simulator._camera_in_body(sim_utils.find_first_matching_prim("/World/envs/env_0/Gelpad"))
+    laid_out = simulator._force_field._tactile_pos_local[simulator._image_point_ids]
+    assert ((laid_out[:, 1:] - laid_out[:, :-1]) @ right > 0).all()
+    assert ((laid_out[1:] - laid_out[:-1]) @ down > 0).all()
+    shear_image = out["shear_force"][CONTACT_ENVS[0]] @ simulator._shear_to_image.T
+    outward_image = torch.stack([outward @ down[:2], outward @ right[:2]], dim=-1)
+    assert ((shear_image * outward_image).sum(-1)[in_contact] > 0).all()
 
 
 def test_force_field_image_only(scene):

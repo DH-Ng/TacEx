@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -32,10 +33,11 @@ if sys.platform != "win32":
     except ImportError:
         pass
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import launch_simulation
 
 headless = os.environ.get("TACEX_TEST_HEADLESS", "1") != "0"
-simulation_app = AppLauncher(headless=headless, enable_cameras=True).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": headless, "enable_cameras": True}))
 
 """Rest everything follows."""
 
@@ -63,4 +65,4 @@ else:
         # write after every case, so results survive a later crash
         _write(results)
 
-simulation_app.close()
+simulation.close()

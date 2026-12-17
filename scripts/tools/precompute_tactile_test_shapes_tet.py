@@ -7,8 +7,9 @@ local frame of the mesh) and is used by UIPC objects with ``mesh_cfg=None``.
 """
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--epsilon_r", type=float, default=0.002, help="Surface envelope, relative to the bbox diagonal.")
@@ -16,11 +17,12 @@ parser.add_argument("--edge_length_r", type=float, default=0.2, help="Target edg
 parser.add_argument("--max_deviation", type=float, default=0.06, help="Max allowed surface deviation in mm.")
 parser.add_argument("--shapes", type=str, nargs="*", default=None, help="Names or prefixes. Default: all.")
 parser.add_argument("--dry_run", action="store_true", help="Only compute and report, don't modify the files.")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.headless = True
 args_cli.enable_cameras = True  # loads omni.ui, which tacex_uipc imports
-simulation_app = AppLauncher(args_cli).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
 
 """Rest everything follows."""
 
@@ -107,4 +109,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    simulation.close()

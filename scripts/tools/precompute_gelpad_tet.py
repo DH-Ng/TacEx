@@ -8,18 +8,20 @@ each gelpad is meshed at every start with the default ``TetMeshCfg()``, which is
 """
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--usd", default=None, help="Default: Robots/Franka/GelSight_Mini/Gripper/uipc_gelpads.usd.")
 parser.add_argument("--prims", nargs="+", default=["/panda/gsmini_gelpad_left/mesh", "/panda/gsmini_gelpad_right/mesh"])
 parser.add_argument("--dry_run", action="store_true", help="Only compute and report, don't modify the file.")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.headless = True
 args_cli.enable_cameras = True  # loads omni.ui, which tacex_uipc imports
-simulation_app = AppLauncher(args_cli).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
 
 """Rest everything follows."""
 
@@ -79,4 +81,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    simulation.close()

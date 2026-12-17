@@ -15,8 +15,9 @@ crushes the cube and can crash the solver.
 from __future__ import annotations
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--object", default="rigid", choices=["rigid", "soft"], help="UIPC cube: affine or FEM body.")
@@ -29,14 +30,17 @@ parser.add_argument(
     " rigid cube, 0.013 for the soft cube (it slips out of a lighter grip).",
 )
 parser.add_argument("--cycles", type=int, default=0, help="Number of motion cycles, 0 = until the window is closed.")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True  # loads omni.ui (tacex_uipc)
 if args_cli.finger_target is None:
     args_cli.finger_target = 0.0139 if args_cli.object == "rigid" else 0.013
 
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import itertools
 import torch
@@ -254,4 +258,4 @@ if __name__ == "__main__":
         carb.log_error(traceback.format_exc())
         raise
     finally:
-        simulation_app.close()
+        simulation.close()

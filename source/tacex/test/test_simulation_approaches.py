@@ -23,10 +23,13 @@ Run with the Isaac Lab python:
     python -m pytest source/tacex/test/test_simulation_approaches.py -v
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
+
+from isaaclab.app import launch_simulation
 
 # launch omniverse app (cameras are required for the sensor's depth camera)
-simulation_app = AppLauncher(headless=True, enable_cameras=True).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 
@@ -495,6 +498,7 @@ def test_sensor_augmentation(scene):
         res = sensor.cfg.marker_motion_sim_cfg.tactile_img_res
         shift = offset.new_tensor([5.0 * res[0] / rgb.shape[2], 0.0])
         torch.testing.assert_close(output["marker_motion"], motion + offset + shift)
+        torch.testing.assert_close(sensor.marker_positions, (motion + offset + shift)[:, 1])
         torch.testing.assert_close(output["tactile_rgb"], augment(rgb))
         image = render_marker_image(motion + offset, rgb, res, sensor.cfg.marker_cfg.image)
         torch.testing.assert_close(output["marker_motion_image"], augment(image))

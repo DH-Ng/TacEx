@@ -8,11 +8,12 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import contextlib
 import os
 import sys
 import time
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Train an RL agent with RL-Games.")
@@ -34,8 +35,8 @@ parser.add_argument(
     help="Benchmarking backend options, defaults OmniPerfKPIFile",
 )
 
-# append AppLauncher cli args
-AppLauncher.add_app_launcher_args(parser)
+# append simulation launcher cli args
+add_launcher_args(parser)
 # parse the arguments
 args_cli, hydra_args = parser.parse_known_args()
 # always enable cameras to record video
@@ -48,8 +49,11 @@ sys.argv = [sys.argv[0]] + hydra_args
 app_start_time_begin = time.perf_counter_ns()
 
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 app_start_time_end = time.perf_counter_ns()
 
@@ -118,9 +122,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     world_size = 1
     world_rank = 0
     if args_cli.distributed:
-        env_cfg.sim.device = f"cuda:{app_launcher.local_rank}"
+        env_cfg.sim.device = args_cli.device  # resolved per rank by launch_simulation
         world_size = int(os.getenv("WORLD_SIZE", 1))
-        world_rank = app_launcher.global_rank
+        world_rank = int(os.getenv("RANK", 0))
 
     task_startup_time_begin = time.perf_counter_ns()
 
@@ -203,4 +207,4 @@ if __name__ == "__main__":
     # run the main function
     main()
     # close sim app
-    simulation_app.close()
+    simulation.close()

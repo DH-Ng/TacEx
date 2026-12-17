@@ -9,10 +9,11 @@ robot and the time step of your task.
 """
 
 import argparse
+import contextlib
 import os
 import sys
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--stiffness", type=float, required=True, help="Measured gel stiffness in N/mm.")
@@ -21,7 +22,11 @@ parser.add_argument("--depth", type=float, default=1.0, help="Depth at which the
 parser.add_argument("--dt", type=float, default=1 / 120, help="Physics time step of your task.")
 parser.add_argument("--iterations", type=int, default=4)
 args = parser.parse_args()
-app = AppLauncher({"viz": "none"}).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"viz": "none"}))
+import omni.kit.app
+
+app = omni.kit.app.get_app()
 
 """Rest everything follows."""
 
@@ -106,4 +111,4 @@ def main():
 if __name__ == "__main__":
     main()
     sys.stdout.flush()
-    os._exit(0)  # Kit hangs on app.close() after several stages
+    os._exit(0)  # Kit hangs on simulation.close() after several stages

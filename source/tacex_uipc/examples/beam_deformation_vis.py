@@ -13,8 +13,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description="Visualize elastic energy/forces of a UIPC beam squeezed by a Franka.")
 parser.add_argument("--num_envs", type=int, default=1, help="Number of environments to spawn.")
@@ -53,13 +54,16 @@ parser.add_argument("--lit", action="store_true", help="Let the lighting shade t
 parser.add_argument("--force_arrows", action="store_true", help="Draw the elastic nodal forces as arrows.")
 parser.add_argument("--vis_gelpads", action="store_true", help="Visualize the deformation of the gelpads as well.")
 parser.add_argument("--max_steps", type=int, default=None, help="Stop after this many steps (default: run forever).")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True  # loads omni.ui, which is needed by tacex (also in headless mode)
 
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import numpy as np
 import torch
@@ -387,4 +391,4 @@ if __name__ == "__main__":
         carb.log_error(traceback.format_exc())
         raise
     finally:
-        simulation_app.close()
+        simulation.close()

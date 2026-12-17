@@ -24,8 +24,9 @@ which can crash the solver (run ``--modes uipc soft carrier`` then).
 from __future__ import annotations
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 MODES = ["uipc", "none", "soft", "carrier"]
 
@@ -54,12 +55,15 @@ parser.add_argument(
 parser.add_argument("--smoothing", type=float, default=0.3, help="UipcIsaacCouplingCfg.smoothing, in (0, 1].")
 parser.add_argument("--cycles", type=int, default=0, help="Number of motion cycles, 0 = until the window is closed.")
 parser.add_argument("--csv", type=str, default=None, help="Write the readout of every step to this file.")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True  # loads omni.ui (tacex_uipc)
 
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import csv
 import itertools
@@ -419,4 +423,4 @@ if __name__ == "__main__":
         carb.log_error(traceback.format_exc())
         raise
     finally:
-        simulation_app.close()
+        simulation.close()

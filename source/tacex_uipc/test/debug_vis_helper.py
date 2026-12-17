@@ -15,6 +15,7 @@ Must be importable before the Isaac Sim app is launched (only standard library i
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 
@@ -28,12 +29,19 @@ If < 0: simulation keeps running till window is closed.
 """
 
 
+_SIMULATION = contextlib.ExitStack()
+"""Keeps the launched app open for the rest of the test process."""
+
+
 def launch_app():
     """Launches the Isaac Sim app: GUI with ``TACEX_TEST_DEBUG_VIS``, headless otherwise."""
-    from isaaclab.app import AppLauncher
+    from isaaclab.app import launch_simulation
 
     # cameras: loads omni.ui, which tacex_uipc imports
-    return AppLauncher(headless=not DEBUG_VIS, enable_cameras=True).app
+    _SIMULATION.enter_context(launch_simulation(None, {"headless": not DEBUG_VIS, "enable_cameras": True}))
+    import omni.kit.app
+
+    return omni.kit.app.get_app()
 
 
 def setup_view(sim, eye: tuple[float, float, float], target: tuple[float, float, float]):

@@ -4,10 +4,13 @@ Run with the Isaac Lab python:
     python -m pytest source/tacex/test/test_utils.py -v
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
+
+from isaaclab.app import launch_simulation
 
 # launch omniverse app (importing tacex needs it)
-simulation_app = AppLauncher(headless=True, enable_cameras=True).app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 

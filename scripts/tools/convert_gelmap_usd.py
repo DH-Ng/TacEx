@@ -18,6 +18,7 @@ Needs only numpy and ``pxr``. Without a ``pxr`` installation, start Isaac Sim fi
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from itertools import permutations
 from pathlib import Path
@@ -226,13 +227,17 @@ def main():
     args = build_parser().parse_args()
     simulation_app = None
     if args.isaac:
-        from isaaclab.app import AppLauncher
+        from isaaclab.app import launch_simulation
 
-        simulation_app = AppLauncher(headless=True).app
+        simulation = contextlib.ExitStack()
+        simulation.enter_context(launch_simulation(None, {"headless": True}))
+        import omni.kit.app
+
+        simulation_app = omni.kit.app.get_app()
     sensor = json.loads(args.params.read_text())["sensor"]
     {"to_usd": to_usd, "to_gelmap": to_gelmap}[args.command](args, sensor)
     if simulation_app is not None:
-        simulation_app.close()
+        simulation.close()
 
 
 if __name__ == "__main__":

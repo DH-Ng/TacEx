@@ -79,11 +79,14 @@ def config_name(model: str, iterations: int) -> str:
 Worker: one (configuration, num_envs) run in its own Isaac Sim process.
 """
 
+_SIMULATION = contextlib.ExitStack()
+"""Holds the launched app of a worker process (closing on function return would end it early)."""
+
 
 def run_worker(args):
-    from isaaclab.app import AppLauncher
+    from isaaclab.app import launch_simulation
 
-    _ = AppLauncher(headless=True, enable_cameras=True).app
+    _SIMULATION.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
     import numpy as np
     import torch

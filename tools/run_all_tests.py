@@ -337,9 +337,10 @@ def warm_start_app():
     warm_start_output = subprocess.run(
         [
             sys.executable,
-            "-c",
-            "from isaaclab.app import AppLauncher; app_launcher = AppLauncher(headless=True); app_launcher.app.close()",
+            "-",
         ],
+        # via stdin: with ``python -c``, the shutdown of the app segfaults
+        input=b"from isaaclab.app import launch_simulation\nwith launch_simulation(None, {'headless': True}): pass",
         capture_output=True,
     )
     if len(warm_start_output.stderr) > 0:
@@ -353,12 +354,12 @@ def warm_start_app():
     warm_start_rendering_output = subprocess.run(
         [
             sys.executable,
-            "-c",
-            (
-                "from isaaclab.app import AppLauncher; app_launcher = AppLauncher(headless=True,"
-                " enable_cameras=True); app_launcher.app.close()"
-            ),
+            "-",
         ],
+        input=(
+            b"from isaaclab.app import launch_simulation\n"
+            b"with launch_simulation(None, {'headless': True, 'enable_cameras': True}): pass"
+        ),
         capture_output=True,
     )
     if len(warm_start_rendering_output.stderr) > 0:

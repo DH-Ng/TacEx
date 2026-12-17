@@ -3,9 +3,12 @@
 Run with the Isaac Lab python:  python -m pytest source/tacex/test/test_marker_detection.py -v
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
 
-simulation_app = AppLauncher(headless=True, enable_cameras=True).app
+from isaaclab.app import launch_simulation
+
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 

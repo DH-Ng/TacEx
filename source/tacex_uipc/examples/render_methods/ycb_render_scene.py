@@ -14,8 +14,9 @@ rendering method that suits its simulation mesh (see ``ycb_render_methods.py`` f
 
 """Launch Isaac Sim Simulator first."""
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description="Textured YCB objects simulated with UIPC.")
 parser.add_argument("--show_sim_mesh", action="store_true", help="Show the simulation meshes.")
@@ -23,14 +24,17 @@ parser.add_argument("--num_steps", type=int, default=0, help="Stop after this ma
 parser.add_argument("--reset_every", type=int, default=300, help="Replay the drop every N steps. 0: never.")
 parser.add_argument("--save_dir", default=None, help="Save images of an offscreen camera into this directory.")
 parser.add_argument("--save_every", type=int, default=50, help="Steps between saved images.")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True  # needed for the offscreen camera and for `omni.ui`, which tacex_uipc imports
 # with RTX's asynchronous geometry processing (UJITSO), the deforming meshes sometimes make the whole image empty
 args_cli.kit_args = f"{args_cli.kit_args} --/UJITSO/geometry=false --/UJITSO/enabled=false"
 
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 """Rest everything follows."""
 from ycb_render_utils import ImageRecorder, design_scene, reset_objects, spawn_ycb
@@ -101,4 +105,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    simulation.close()

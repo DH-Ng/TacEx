@@ -3,15 +3,20 @@ Script to print all the available environments in the extension.
 
 The script iterates over all registered environments and stores the details in a table.
 It prints the name of the environment, the entry point and the config file.
+
+Run
+    uv run python scripts/reinforcement_learning/list_envs.py
 """
 
 """Launch Isaac Sim Simulator first."""
 
-from isaaclab.app import AppLauncher
+import contextlib
+
+from isaaclab.app import launch_simulation
 
 # launch omniverse app
-app_launcher = AppLauncher(headless=True)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True}))
 
 
 """Rest everything follows."""
@@ -56,4 +61,4 @@ if __name__ == "__main__":
         raise e
     finally:
         # close the app
-        simulation_app.close()
+        simulation.close()

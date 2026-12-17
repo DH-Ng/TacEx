@@ -15,8 +15,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Franka twists a UIPC beam; soft bodies attached via UIPC carrier bodies.")
@@ -37,15 +38,18 @@ parser.add_argument(
     help="How the gelpads are stitched to their carriers (the beam always uses 'vertex').",
 )
 parser.add_argument("--max_steps", type=int, default=None, help="Stop after this many steps (default: run forever).")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 # parse the arguments
 
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
 
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import numpy as np
 import torch
@@ -598,4 +602,4 @@ if __name__ == "__main__":
         raise
     finally:
         # close sim apply
-        simulation_app.close()
+        simulation.close()

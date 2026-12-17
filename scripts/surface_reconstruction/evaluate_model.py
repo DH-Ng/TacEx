@@ -24,10 +24,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 
 from common import DEFAULT_ROOT
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description="Evaluate surface reconstruction: sim mesh vs. reconstructed mesh.")
 parser.add_argument("--model_path", type=str, default=f"{DEFAULT_ROOT}/model/nnmodel.pth")
@@ -92,12 +93,15 @@ parser.add_argument(
 )
 parser.add_argument("--sheet_length_mm", type=float, default=0.6, help="sheet: decay length around contacts")
 parser.add_argument("--sheet_bending_mm", type=float, default=0.0, help="sheet: bending stiffness")
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
 
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 """Rest everything follows."""
 
@@ -369,4 +373,4 @@ if __name__ == "__main__":
         raise
     finally:
         TactileScene.close_active()
-        simulation_app.close()
+        simulation.close()

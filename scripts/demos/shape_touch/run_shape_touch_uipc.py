@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 
-from isaaclab.app import AppLauncher
+from isaaclab.app import add_launcher_args, launch_simulation
 
 # add argparse arguments
 parser = argparse.ArgumentParser(
@@ -20,17 +21,20 @@ parser.add_argument(
     "--debug_vis",
     default=True,
     action="store_true",
-    help="Whether to render tactile images in the# append AppLauncher cli args",
+    help="Whether to render tactile images in the GUI.",
 )
-AppLauncher.add_app_launcher_args(parser)
+add_launcher_args(parser)
 # parse the arguments
 
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
 
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import traceback
 from contextlib import suppress
@@ -584,4 +588,4 @@ if __name__ == "__main__":
         raise
     finally:
         # close sim apply
-        simulation_app.close()
+        simulation.close()

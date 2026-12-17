@@ -40,6 +40,7 @@ rendering and are not benchmark numbers):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -138,11 +139,17 @@ def parse_args():
 Worker: one (approach, num_envs) run in its own Isaac Sim process.
 """
 
+_SIMULATION = contextlib.ExitStack()
+"""Holds the launched app of a worker process (closing on function return would end it early)."""
+
 
 def run_worker(args):
-    from isaaclab.app import AppLauncher
+    from isaaclab.app import launch_simulation
 
-    simulation_app = AppLauncher(headless=not args.debug_vis, enable_cameras=True).app
+    _SIMULATION.enter_context(launch_simulation(None, {"headless": not args.debug_vis, "enable_cameras": True}))
+    import omni.kit.app
+
+    simulation_app = omni.kit.app.get_app()
 
     import numpy as np
     import psutil
@@ -339,7 +346,7 @@ def run_worker(args):
 
         if args.debug_vis:
             _debug_vis_loop(simulation_app, sim, sensors, native, shape_files, set_press, update_sensors)
-            simulation_app.close()
+            _SIMULATION.close()
             return
 
         # -- measurement

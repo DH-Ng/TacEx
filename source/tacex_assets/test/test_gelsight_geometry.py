@@ -7,10 +7,12 @@ elsewhere goes unnoticed in the simulation.
 Run:  python -m pytest source/tacex_assets/test/test_gelsight_geometry.py -v
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
 
-app_launcher = AppLauncher(headless=True, enable_cameras=True)
-simulation_app = app_launcher.app
+from isaaclab.app import launch_simulation
+
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 
@@ -103,10 +105,16 @@ def test_sensor_meshes_are_hidden_from_the_sensor_camera(usd, case_path, mesh_pa
 
 
 @pytest.mark.parametrize("usd, case_path, mesh_path", ASSETS)
-def test_gelpad_is_cut_out(usd, case_path, mesh_path):
-    """Isaac Lab 3.0 renders the gel despite the primvars, the sensor would read a full indentation."""
+def test_gelpad_is_not_seen_by_the_sensor(usd, case_path, mesh_path):
+    """Isaac Lab 3.0 renders the gel despite the primvars, the sensor would read a full indentation.
+
+    The pad therefore has to be hidden by default, or have a cut-out (fully transparent) material.
+    """
     stage = Usd.Stage.Open(f"{TACEX_ASSETS_DATA_DIR}/{usd}")
-    material = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(mesh_path)).ComputeBoundMaterial()[0]
+    mesh = stage.GetPrimAtPath(mesh_path)
+    if UsdGeom.Imageable(mesh).ComputeVisibility() == UsdGeom.Tokens.invisible:
+        return
+    material = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0]
     shader = UsdShade.Shader(material.GetPrim().GetChildren()[0])
-    assert shader.GetInput("enable_opacity").Get() is True
+    assert shader.GetInput("enable_opacity") and shader.GetInput("enable_opacity").Get() is True
     assert shader.GetInput("opacity_constant").Get() < shader.GetInput("opacity_threshold").Get()

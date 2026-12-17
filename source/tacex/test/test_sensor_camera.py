@@ -15,9 +15,12 @@ in mm over the gelpad) to `tests/figures/camera_view_<config>.png`, or to `$TACE
 Run:  python -m pytest source/tacex/test/test_sensor_camera.py -v -s     (-s prints the measurement table)
 """
 
-from isaaclab.app import AppLauncher
+import contextlib
 
-simulation_app = AppLauncher(headless=True, enable_cameras=True).app
+from isaaclab.app import launch_simulation
+
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, {"headless": True, "enable_cameras": True}))
 
 """Rest everything follows."""
 
