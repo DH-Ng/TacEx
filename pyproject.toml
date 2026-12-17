@@ -8,6 +8,7 @@ description = "TacEx development environment (Isaac Lab 3.0)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "isaaclab-dev",
+    "moviepy<2",
     "tacex",
     "tacex-assets",
     "tacex-tasks",
@@ -16,6 +17,11 @@ dependencies = [
 [project.optional-dependencies]
 # Kit / Isaac Sim runtime, needed for PhysX and --viz kit
 isaacsim = ["isaaclab-dev[isaacsim]"]
+# Additional RL libraries (rsl_rl is always installed)
+skrl = ["isaaclab-dev[skrl]"]
+rl-games = ["isaaclab-dev[rl-games]"]
+# OVRTX renderer
+ovrtx = ["isaaclab-dev[ovrtx]"]
 
 [tool.uv]
 package = false
@@ -71,96 +77,99 @@ torch = { index = "pytorch-cu130" }
 torchvision = { index = "pytorch-cu130" }
 
 [tool.ruff]
-
 line-length = 120
-target-version = "py310"  # Adjust to your Python version
+target-version = "py310"
 
-[tool.ruff.lint]
-
-ignore = [
-    "E402",      # E402: Module level import not at top of file.
-    "E501",      # E501: Line too long.
-    "E203",      # E203: Whitespace before ':' -> conflicts with black.
-    "D401",      # D401: First line should be in imperative mood.
-    "RET504",      # R504: Unnecessary variable assignment before return statement.
-    "RET505",      # R505: Unnecessary elif after return statement.
-    "SIM102",    # SIM102: Use a single if-statement instead of nested if-statements.
-    "SIM117",    # SIM117: Merge with statements for context managers that have same scope.
+extend-exclude = [
+    "logs",
+    "_isaac_sim",
+    ".vscode",
+    "_*",
+    ".git",
+    # third-party code
+    "source/tacex/tacex/simulation_approaches/experimental/pix2pix/pytorch_cyclegan_and_pix2pix",
+    "source/tacex/tacex/simulation_approaches/fem_based/sim",
+    "source/tacex/tacex/simulation_approaches/gpu_taxim/sim",
 ]
 
-# Allow fix for all enabled rules (when `--fix`) is provided.
-fixable = ["ALL"]
-unfixable = []
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "UP",     # pyupgrade
+    "C90",    # mccabe complexity
+    # "D",      # pydocstyle
+    "SIM",    # flake8-simplify
+    "RET",    # flake8-return
+]
+
+ignore = [
+    "E402",   # Module level import not at top of file
+    "D401",   # First line should be in imperative mood
+    "RET504", # Unnecessary variable assignment before return statement
+    "RET505", # Unnecessary elif after return statement
+    "SIM102", # Use a single if-statement instead of nested if-statements
+    "SIM103", # Return the negated condition directly
+    "SIM108", # Use ternary operator instead of if-else statement
+    "SIM117", # Merge with statements for context managers
+    "SIM118", # Use {key} in {dict} instead of {key} in {dict}.keys()
+    "UP006",  # Use 'dict' instead of 'Dict' type annotation
+    "UP018",  # Unnecessary `float` call (rewrite as a literal)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # Allow unused imports in __init__.py files
+
+[tool.ruff.lint.mccabe]
+max-complexity = 30
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-[tool.ruff.lint.per-file-ignores]
-"*/__init__.py" = ["F401"]
+[tool.ruff.lint.isort]
 
-[tool.isort]
-
-atomic = true
-profile = "black"
-line_length = 120
-py_version = 310
-skip_glob = ["docs/*", "logs/*",".vscode/*"]
-group_by_package = true
-
-sections = [
-    "FUTURE",
-    "STDLIB",
-    "THIRDPARTY",
-    "ISAACLABPARTY",
-    "FIRSTPARTY",
-    "ASSETS_FIRSTPARTY",
-    "EXTRA_FIRSTPARTY",
-    "LOCALFOLDER",
-]
-extra_standard_library = [
-    "numpy",
-    "h5py",
-    "open3d",
-    "torch",
-    "tensordict",
-    "bpy",
-    "matplotlib",
-    "gymnasium",
-    "gym",
-    "scipy",
-    "hid",
-    "yaml",
-    "prettytable",
-    "toml",
-    "trimesh",
-    "tqdm",
-    "psutil",
-]
-known_thirdparty = [
-    "isaacsim.core.api",
-    "omni.replicator.core",
-    "pxr",
-    "omni.kit.*",
-    "warp",
-    "carb",
-    "Semantics",
-]
-known_isaaclabparty = [
+section-order = [
+    "future",
+    "standard-library",
+    "third-party",
+    # omniverse extensions are run-time deps pulled in by Isaac Lab extensions
+    "omniverse-extensions",
     "isaaclab",
-    "isaaclab_tasks",
-    "isaaclab_assets",
-    "isaaclab_mimic",
-    "isaaclab_rl"
+    "isaaclab-contrib",
+    "isaaclab-rl",
+    "isaaclab-mimic",
+    "isaaclab-tasks",
+    "isaaclab-assets",
+    "first-party",  # reserved for project templates
+    "tacex",
+    "local-folder",
 ]
 
-# Modify the following to include the package names of your first-party code
-known_firstparty = "tacex"
-known_assets_firstparty = "tacex_assets"
-known_extra_firstparty = [
-    "tacex_uipc",
-    "tacex_tasks"
+[tool.ruff.lint.isort.sections]
+
+"omniverse-extensions" = [
+    "isaacsim",
+    "omni",
+    "pxr",
+    "carb",
+    "usdrt",
+    "Semantics",
+    "curobo",
 ]
-known_local_folder = "config"
+
+"isaaclab" = ["isaaclab"]
+"isaaclab-assets" = ["isaaclab_assets"]
+"tacex" = ["tacex", "tacex_assets", "tacex_tasks", "tacex_uipc"]
+"isaaclab-contrib" = ["isaaclab_contrib"]
+"isaaclab-rl" = ["isaaclab_rl"]
+"isaaclab-mimic" = ["isaaclab_mimic"]
+"isaaclab-tasks" = ["isaaclab_tasks"]
+
+[tool.ruff.format]
+
+docstring-code-format = true
 
 [tool.pyright]
 
@@ -188,12 +197,7 @@ reportOptionalMemberAccess = "warning" # -> raises 8 errors
 reportPrivateUsage = "warning"
 
 [tool.codespell]
-skip = '*.usd,*.svg,*.png,_isaac_sim*,*.bib,*.css,*/_build'
+skip = '*.usd,*.usda,*.usdz,*.svg,*.png,_isaac_sim*,*.bib,*.css,*/_build'
 quiet-level = 0
-
 # the world list should always have words in lower case
-ignore-words-list = "haa,slq,collapsable,buss,abd,THIRDPARTY,TOI"
-
-python-platform = "linux"
-python-version = "3.10.0"
-infer-with-first-use = false
+ignore-words-list = "aheared,collet,followng,haa,publically,rouines,slq,collapsable,buss,reacher,thirdparty,segway,wel,curren,wit,abd,toi"
