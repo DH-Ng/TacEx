@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 
+from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg
 from isaaclab_physx.physics import PhysxCfg
 
 import isaaclab.envs.mdp as mdp
@@ -21,6 +22,8 @@ from isaaclab.sensors import FrameTransformerCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 
+from isaaclab_tasks.utils import PresetCfg
+
 from tacex_assets import FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG
 
 # scales the joint velocity limits, e.g. to slow the robot down for the real system
@@ -28,6 +31,30 @@ REAL_ROBOT_RELATIVE_DYNAMICS_FACTOR = 1.0
 
 EE_FRAME_MARKER_CFG = FRAME_MARKER_CFG.copy()
 EE_FRAME_MARKER_CFG.markers["frame"].scale = (0.05, 0.05, 0.05)
+
+
+@configclass
+class ReachPhysicsCfg(PresetCfg):
+    """Physics backend presets: select with ``physics=physx`` or ``physics=newton_mjwarp``.
+
+    Newton does not need Kit/PhysX, so it can be used without ``--extra isaacsim`` (with ``--viz none``).
+    """
+
+    physx: PhysxCfg = PhysxCfg(enable_ccd=True)
+    newton_mjwarp: NewtonCfg = NewtonCfg(
+        solver_cfg=MJWarpSolverCfg(
+            njmax=100,
+            nconmax=20,
+            cone="pyramidal",
+            integrator="implicitfast",
+            impratio=1,
+            update_data_interval=2,
+        ),
+        num_substeps=2,
+        debug_mode=False,
+        use_cuda_graph=True,
+    )
+    default: PhysxCfg = physx
 
 
 @configclass
@@ -71,15 +98,15 @@ class ReachSceneCfg(InteractiveSceneCfg):
             "panda_shoulder": ImplicitActuatorCfg(
                 joint_names_expr=["panda_joint[1-4]"],
                 joint_effort_limit=87.0,
-                stiffness=80.0,
-                damping=4.0,
+                stiffness=400.0,
+                damping=80.0,
                 joint_velocity_limit=2.62 * REAL_ROBOT_RELATIVE_DYNAMICS_FACTOR,
             ),
             "panda_forearm": ImplicitActuatorCfg(
                 joint_names_expr=["panda_joint[5-7]"],
                 joint_effort_limit=12.0,
-                stiffness=80.0,
-                damping=4.0,
+                stiffness=400.0,
+                damping=80.0,
                 joint_velocity_limit={
                     "panda_joint5": 5.26 * REAL_ROBOT_RELATIVE_DYNAMICS_FACTOR,
                     "panda_joint6": 4.18 * REAL_ROBOT_RELATIVE_DYNAMICS_FACTOR,
@@ -91,6 +118,7 @@ class ReachSceneCfg(InteractiveSceneCfg):
                 joint_effort_limit=200.0,
                 stiffness=2e3,
                 damping=1e2,
+                joint_velocity_limit=0.2,
             ),
         },
     )
@@ -107,8 +135,8 @@ class ReachSceneCfg(InteractiveSceneCfg):
 @configclass
 class ReachEnvCfg(DirectRLEnvCfg):
     # env
-    decimation = 1
-    episode_length_s = 8.3333 * 4
+    decimation = 4
+    episode_length_s = 12.0
     # relative task-space actions: (dx, dy, dz, droll, dpitch, dyaw)
     action_space = 6
     # joint_pos_rel (9) + joint_vel_rel (9) + pose_command (7) + prev_actions (6)
@@ -117,9 +145,9 @@ class ReachEnvCfg(DirectRLEnvCfg):
 
     # simulation
     sim: SimulationCfg = SimulationCfg(
-        dt=1 / 30,
+        dt=1 / 120,
         render_interval=decimation,
-        physics=PhysxCfg(enable_ccd=True),
+        physics=ReachPhysicsCfg(),
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
             restitution_combine_mode="multiply",
@@ -138,7 +166,8 @@ class ReachEnvCfg(DirectRLEnvCfg):
     ee_pos_offset = (0.0, 0.0, 0.0)
     ee_rot_offset = (0.0, 0.0, 0.0, 1.0)
 
-    action_scale = 0.5
+    # per-dimension scale of the relative pose command: (dx, dy, dz) in m, (droll, dpitch, dyaw) in rad
+    action_scale = (0.05, 0.05, 0.05, 0.5, 0.5, 0.5)
 
     # MARK: reward cfg
     reward_cfg = {

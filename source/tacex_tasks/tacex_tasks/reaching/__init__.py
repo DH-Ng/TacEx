@@ -14,7 +14,7 @@ from . import agents
 # Register Gym environments.
 ##
 
-# python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 2048
+# uv run isaaclab train --rl_library rsl_rl --task TacEx-Reach-Franka-Direct-v0 --num_envs 1024 --viz kit
 gym.register(
     id="TacEx-Reach-Franka-Direct-v0",
     entry_point=f"{__name__}.franka_reach_env:ReachEnv",

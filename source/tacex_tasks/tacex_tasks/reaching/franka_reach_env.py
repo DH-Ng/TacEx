@@ -46,6 +46,9 @@ class ReachEnv(DirectRLEnv):
             cfg=self.cfg.ik_controller_cfg, num_envs=self.num_envs, device=self.device
         )
 
+        # fingers are not part of the IK chain: hold them at their default (open) position
+        self._finger_joint_ids, _ = self._robot.find_joints("panda_finger_joint.*")
+
         body_ids, _ = self._robot.find_bodies("TCP")
         # save only the first body index
         self._body_idx = body_ids[0]
@@ -61,6 +64,7 @@ class ReachEnv(DirectRLEnv):
         # create auxiliary variables for computing applied action, observations and rewards
         self.processed_actions = torch.zeros((self.num_envs, self._ik_controller.action_dim), device=self.device)
         self.prev_actions = torch.zeros_like(self.actions)
+        self._action_scale = torch.tensor(self.cfg.action_scale, device=self.device)
 
         # Used to move the real franka robot
         self.joint_pos_des = torch.zeros((self.num_envs, self._robot.num_joints), device=self.device)
@@ -80,7 +84,7 @@ class ReachEnv(DirectRLEnv):
     def _pre_physics_step(self, actions: torch.Tensor):
         self.prev_actions[:] = actions
         # preprocess actions and use them for IK
-        self.processed_actions[:, :] = (actions * self.cfg.action_scale).clamp(-1.0, 1.0)
+        self.processed_actions[:, :] = actions * self._action_scale
 
         # obtain ee positions and orientation w.r.t root (=base) frame
         ee_pos_curr_b, ee_quat_curr_b = self._compute_frame_pose()
@@ -99,6 +103,8 @@ class ReachEnv(DirectRLEnv):
         else:
             joint_pos_des = joint_pos.clone()
 
+        # the IK delta is zero for the fingers, which would make the target follow the current finger position
+        joint_pos_des[:, self._finger_joint_ids] = self._robot.data.default_joint_pos.torch[:, self._finger_joint_ids]
         self.joint_pos_des = joint_pos_des
         self._robot.set_joint_position_target_index(target=self.joint_pos_des)
 
