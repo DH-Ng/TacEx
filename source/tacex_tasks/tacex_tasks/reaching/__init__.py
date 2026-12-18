@@ -26,3 +26,17 @@ gym.register(
         "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_cfg.yaml",
     },
 )
+
+# enable that agent learns to deal with random pushes (give way instead of resisting):
+# env.pushes.enabled=true
+gym.register(
+    id="TacEx-Reach-Impedance-Franka-Direct-v0",
+    entry_point=f"{__name__}.franka_reach_impedance_env:ReachImpedanceEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.franka_reach_env_cfg:ReachImpedanceEnvCfg",
+        "rl_games_cfg_entry_point": f"{agents.__name__}:rl_games_ppo_cfg.yaml",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaReachImpedancePPORunnerCfg",
+        "skrl_cfg_entry_point": f"{agents.__name__}:skrl_ppo_cfg.yaml",
+    },
+)

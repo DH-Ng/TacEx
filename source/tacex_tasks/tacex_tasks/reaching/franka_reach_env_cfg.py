@@ -24,6 +24,8 @@ from isaaclab.utils import configclass
 
 from isaaclab_tasks.utils import PresetCfg
 
+from tacex.controllers import CartesianImpedanceTrackerCfg
+
 from tacex_assets import FRANKA_PANDA_ARM_GSMINI_GRIPPER_HIGH_PD_RIGID_CFG
 
 # scales the joint velocity limits, e.g. to slow the robot down for the real system
@@ -186,3 +188,55 @@ class ReachEnvCfg(DirectRLEnvCfg):
         pitch=(math.pi, math.pi),
         yaw=(-3.14, 3.14),
     )
+
+
+@configclass
+class ReachPushCfg:
+    """Random pushes on the end effector: a constant force and torque in the world frame for a short time."""
+
+    enabled: bool = False
+    """Toggle with ``env.pushes.enabled=true``."""
+
+    force_range: tuple[float, float] = (10.0, 30.0)
+    """Magnitude of the force [N], in a random direction."""
+
+    torque_range: tuple[float, float] = (0.0, 2.0)
+    """Magnitude of the torque [Nm], around a random axis."""
+
+    duration_range_s: tuple[float, float] = (0.2, 1.0)
+    """Duration of one push [s]."""
+
+    interval_range_s: tuple[float, float] = (1.0, 4.0)
+    """Time without a push before the next one [s]."""
+
+
+@configclass
+class ReachImpedanceEnvCfg(ReachEnvCfg):
+    """Reaching with Cartesian impedance control instead of differential IK.
+
+    The actions are pose changes relative to the measured pose, so the force towards the target is limited to about
+    ``translational_stiffness * action_scale`` and the robot gives way when it is pushed harder.
+    """
+
+    # 240 Hz torque loop, 30 Hz policy
+    decimation = 8
+
+    # per-dimension scale of the relative pose command, actions are clamped to [-1, 1]
+    action_scale = (0.03, 0.03, 0.03, 0.1, 0.1, 0.1)
+
+    # gravity acts on the robot and the controller compensates it, as the real Franka does internally
+    controller: CartesianImpedanceTrackerCfg = CartesianImpedanceTrackerCfg(gravity_compensation=True)
+
+    pushes: ReachPushCfg = ReachPushCfg()
+
+    def __post_init__(self):
+        self.sim.dt = 1 / 240
+        self.sim.render_interval = self.decimation
+
+        # pure torque control of the arm; the armature keeps the light wrist joints from oscillating
+        actuators = dict(self.scene.robot.actuators)
+        for name in ("panda_shoulder", "panda_forearm"):
+            actuators[name] = actuators[name].replace(stiffness=0.0, damping=0.0, armature=0.1)
+        spawn = self.scene.robot.spawn
+        spawn = spawn.replace(rigid_props=spawn.rigid_props.replace(disable_gravity=False))
+        self.scene.robot = self.scene.robot.replace(spawn=spawn, actuators=actuators)
