@@ -6,6 +6,7 @@ from isaaclab.assets import ArticulationCfg
 from isaaclab.controllers import DifferentialIKControllerCfg
 from isaaclab.utils import configclass
 
+from ..workspace_limits import WorkspaceLimitsCfg
 from .tacex_robot import TacExRobot
 
 
@@ -19,6 +20,24 @@ class TacExRobotCfg(ArticulationCfg):
         command_type="pose", use_relative_mode=False, ik_method="dls"
     )
     """Differential IK controller settings."""
+
+    newton_gelpad_checkbox: bool | None = False
+    """Initial state of the "Show Gelpads" checkbox which the robot adds to Newton viewers (``--viz newton_gl``).
+
+    None: no checkbox. Has no effect with other visualizers.
+    """
+
+    workspace_limits: WorkspaceLimitsCfg | None = None
+    """Limits of the targets of :meth:`TacExRobot.set_ee_pose_target`. None: not limited.
+
+    Joint position targets are not affected.
+    """
+
+    newton_workspace_checkbox: bool | None = False
+    """Initial state of the "Show Workspace" checkbox which the robot adds to Newton viewers (``--viz newton_gl``).
+
+    None: no checkbox. Only used if :attr:`workspace_limits` is set.
+    """
 
     ik_body_name: str = "TCP"
     """Body whose frame is controlled by IK."""

@@ -7,15 +7,19 @@
 
 from __future__ import annotations
 
-import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import torch
 import warp as wp
 
 import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
 from isaaclab.controllers.differential_ik import DifferentialIKController
+
+from ..utils.newton_gelpad_checkbox import add_newton_gelpad_checkbox
+from ..utils.newton_workspace_vis import NewtonWorkspaceVis
+from ..workspace_limits import clip_ee_target, workspace_excess
 
 if TYPE_CHECKING:
     from .tacex_robot_cfg import TacExRobotCfg
@@ -39,6 +43,11 @@ class TacExRobot:
     def __init__(self, cfg: TacExRobotCfg) -> None:
         self.articulation = Articulation(cfg)
         self._ik_controller = None
+        self._gelpad_checkbox_pending = cfg.newton_gelpad_checkbox is not None
+        self._workspace_vis = None
+        if cfg.workspace_limits is not None and cfg.newton_workspace_checkbox is not None:
+            self._workspace_vis = NewtonWorkspaceVis(cfg.newton_workspace_checkbox)
+        self._workspace_vis_pending = self._workspace_vis is not None
 
     def __getattr__(self, name: str):
         # only called if the attribute is not found on the wrapper
@@ -92,6 +101,8 @@ class TacExRobot:
             self._ik_commands[:, 6] = 1.0  # valid default quaternion (x, y, z, w)
         self._cartesian_mask = torch.zeros(self.num_instances, dtype=torch.bool, device=self.device)
         """False: env uses joint targets, True: env uses cartesian target (IK)."""
+        self.workspace_violation = torch.zeros(self.num_instances, dtype=torch.bool, device=self.device)
+        """True: the last cartesian target of the env was outside :attr:`TacExRobotCfg.workspace_limits`."""
 
     # MARK: public API
 
@@ -116,10 +127,22 @@ class TacExRobot:
         body_pos_b, body_quat_b = self._body_pose_b()
         return math_utils.combine_frame_transforms(body_pos_b, body_quat_b, self._ee_pos_offset, self._ee_rot_offset)
 
+    @property
+    def workspace_excess(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """How far the measured pose is outside :attr:`TacExRobotCfg.workspace_limits`: position [m] and tilt [rad],
+        see :func:`~tacex.workspace_limits.workspace_excess`. Zeros without limits."""
+        if self.cfg.workspace_limits is None:
+            zeros = torch.zeros(self.num_instances, device=self.device)
+            return zeros, zeros.clone()
+        return workspace_excess(*self.ee_pose_b, self.cfg.workspace_limits)
+
     def set_ee_pose_target(
         self, pos: torch.Tensor, quat: torch.Tensor, env_ids: Sequence[int] | torch.Tensor | None = None
     ) -> None:
         """Set a cartesian target pose (root frame) and switch the corresponding envs to cartesian control.
+
+        With :attr:`TacExRobotCfg.workspace_limits`, the target is clipped to the workspace first and
+        :attr:`workspace_violation` tells which envs requested a target outside of it.
 
         Args:
             pos: Target positions, shape (len(env_ids), 3).
@@ -129,6 +152,11 @@ class TacExRobot:
         self._init_ik_controller()
         if env_ids is None:
             env_ids = slice(None)
+        limits = self.cfg.workspace_limits
+        if limits is not None:
+            current_pos = None if limits.max_pos_step is None else self.ee_pose_b[0][env_ids]
+            pos, quat, violated = clip_ee_target(pos, quat, limits, current_pos)
+            self.workspace_violation[env_ids] = violated
         self._ik_commands[env_ids, :3] = pos
         self._ik_commands[env_ids, 3:] = quat
         self._ik_controller.set_command(self._ik_commands)
@@ -214,7 +242,24 @@ class TacExRobot:
                 target=joint_pos_des[ids], joint_ids=self._ik_joint_ids, env_ids=ids
             )
 
+    def _add_gelpad_checkbox(self):
+        """Adds the gelpad checkbox to Newton viewers, once the visualizers exist (they are created after the robot)."""
+        # lazy import: must not be imported before the simulation app is launched
+        from isaaclab.sim import SimulationContext
+
+        visualizers = SimulationContext.instance().visualizers
+        if visualizers:
+            add_newton_gelpad_checkbox(visualizers, self.cfg.newton_gelpad_checkbox)
+            self._gelpad_checkbox_pending = False
+
     def write_data_to_sim(self):
+        if self._gelpad_checkbox_pending:
+            self._add_gelpad_checkbox()
+        if self._workspace_vis_pending:
+            limits, root_pose_w = self.cfg.workspace_limits, self.data.root_pose_w.torch
+            lower, upper = (root_pose_w.new_tensor(corner) for corner in (limits.pos_min, limits.pos_max))
+            # the box of a fixed base robot does not move, so it is set only once
+            self._workspace_vis_pending = not self._workspace_vis.update(lower, upper, root_pose_w)
         self._apply_ik_targets()
         self.articulation.write_data_to_sim()
 
@@ -225,6 +270,7 @@ class TacExRobot:
             env_ids = wp.to_torch(env_mask).nonzero().flatten()
         self._ik_controller.reset(env_ids)
         self._cartesian_mask[slice(None) if env_ids is None else env_ids] = False
+        self.workspace_violation[slice(None) if env_ids is None else env_ids] = False
 
     def move_robot_till_target_reached(
         self,
