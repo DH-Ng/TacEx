@@ -9,6 +9,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "isaaclab-dev",
     "moviepy<2",
+    "wandb==0.26.1",  # pinned: version known to work with rsl_rl logging here
     "tacex",
     "tacex-assets",
     "tacex-tasks",
