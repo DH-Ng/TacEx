@@ -13,6 +13,7 @@ EXTENSION_TOML_DATA = toml.load(os.path.join(EXTENSION_PATH, "config", "extensio
 # Minimum dependencies required prior to installation
 INSTALL_REQUIRES = [
     # NOTE: Add dependencies
+    "toml",  # read at import time for the package version
 ]
 
 # Installation operation
@@ -36,4 +37,6 @@ setup(
         "Isaac Sim :: 4.5.0",
     ],
     zip_safe=False,
+    # lets `isaaclab train/play` import the TacEx tasks (see isaaclab.cli.load_external_tasks)
+    entry_points={"isaaclab.tasks": ["tacex_tasks = tacex_tasks"]},
 )
