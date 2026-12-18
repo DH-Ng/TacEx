@@ -49,8 +49,9 @@ def marker_motion_image(
     img_res: tuple[int, int],
     tactile_rgb: torch.Tensor | None = None,
     arrow_scale: float = 2.0,
+    dot_positions: torch.Tensor | None = None,
 ) -> np.ndarray:
-    """Image of the marker motion of one env: dots at the current positions and arrows for their displacement.
+    """Image of the marker motion of one env: marker dots and arrows for their displacement.
 
     Args:
         marker_motion: (2, num_markers, 2), i.e. one env of the ``marker_motion`` output.
@@ -58,11 +59,13 @@ def marker_motion_image(
         tactile_rgb: (H, W, 3) in [0, 1], used as background (white if None). Its resolution can differ from
             ``img_res``, the image then has the resolution of ``tactile_rgb``.
         arrow_scale: Arrow length relative to the displacement. 0 draws no arrows.
+        dot_positions: (num_markers, 2) positions of the dots. Default: the current positions of ``marker_motion``.
+            Set it if ``marker_motion`` contains tracker errors, which should only change the arrows.
 
     Returns:
         RGBA image, see :func:`to_rgba`.
     """
-    current = marker_motion[1:2]  # (1, num_markers, 2)
+    current = marker_motion[1:2] if dot_positions is None else dot_positions[None]  # (1, num_markers, 2)
     if tactile_rgb is None:
         image = to_rgba(render_markers(current, img_res)[0])
     else:

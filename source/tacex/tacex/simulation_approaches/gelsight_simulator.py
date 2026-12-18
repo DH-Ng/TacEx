@@ -237,7 +237,7 @@ class GelSightSimulator(ABC):
             self._debug_windows.destroy()
 
     def _update_marker_debug_window(self, name: str):
-        """Shows the ``marker_motion`` output, on top of ``tactile_rgb`` if that is simulated too."""
+        """Shows the marker dots and arrows of ``marker_motion``, on top of ``tactile_rgb`` if that is simulated too."""
 
         def get_image(env_id: int):
             output = self.sensor.data.output
@@ -247,7 +247,10 @@ class GelSightSimulator(ABC):
                 else None
             )
             return marker_motion_image(
-                output[TactileOutput.MARKER_MOTION][env_id], self.cfg.tactile_img_res, tactile_rgb
+                output[TactileOutput.MARKER_MOTION][env_id],
+                self.cfg.tactile_img_res,
+                tactile_rgb,
+                dot_positions=self.sensor.marker_positions[env_id],
             )
 
         self._debug_windows.update(self.sensor.prim_view, name, get_image, ("debug_marker_motion",))

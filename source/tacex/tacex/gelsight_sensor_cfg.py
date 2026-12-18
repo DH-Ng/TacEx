@@ -1,6 +1,6 @@
 import json
 import numpy as np
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import cv2
 
@@ -205,6 +205,11 @@ class GelSightSensorCfg(SensorBaseCfg):
         update_period: float = 0
         resolution: tuple[int, int] = (32, 24)
         data_types: list[str] = ["depth"]
+        renderer_cfg: Any = None
+        """Renderer of the sensor camera, e.g. ``NewtonWarpRendererCfg()`` to render without Kit/RTX.
+
+        None uses Isaac Lab's default renderer (Isaac RTX, needs Kit).
+        """
         clipping_range_m: tuple[float, float] = (0.024, 0.028)
         """Near and far clipping plane of the sensor camera (in meters).
 
@@ -323,11 +328,18 @@ class GelSightSensorCfg(SensorBaseCfg):
     """Cfg class of the contact simulator (``ContactSimulatorCfg``), for the contact outputs."""
 
     gelpad_prim_path: str | None = None
-    """Prim path (regex) of the UIPC object that simulates the gelpad, e.g. ``/World/envs/env_.*/Robot/gelsight_mini_gelpad``.
+    """Prim path (regex) of the gelpad, e.g. ``/World/envs/env_.*/Robot/gelsight_mini_gelpad``.
 
-    Must match the ``prim_path`` of the object's cfg. The sensor looks the object up in the ``UipcSim`` when it is
-    initialized. Only needed for UIPC-based simulators (e.g. the FEM marker simulation) and ignored if a
-    ``gelpad_obj`` is passed to the sensor.
+    Used for :attr:`gelpad_visible` and by UIPC-based simulators (e.g. the FEM marker simulation): for them it must match
+    the ``prim_path`` of the UIPC object's cfg. The sensor looks that object up in the ``UipcSim`` when it is
+    initialized, unless a ``gelpad_obj`` is passed to the sensor.
+    """
+
+    gelpad_visible: bool | None = None
+    """Shows (True) or hides (False) the gelpad meshes below :attr:`gelpad_prim_path` when the sensor is initialized.
+
+    None (default) leaves them as authored in the asset. Shown pads are also seen by the sensor camera, which then reads
+    a full indentation. Can be changed later with :meth:`GelSightSensor.set_gelpad_visibility`.
     """
 
     compute_indentation_depth_class: Literal["optical_sim", "marker_motion_sim", "default"] = "default"

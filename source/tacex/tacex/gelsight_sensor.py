@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import warp as wp
-from pxr import Sdf
+from pxr import Sdf, Usd, UsdGeom
 
 import isaaclab.sim as sim_utils
 from isaaclab.sensors import Camera, CameraCfg, SensorBase
@@ -33,6 +33,22 @@ if TYPE_CHECKING:
     from .simulation_approaches.gelsight_simulator_cfg import GelSightSimulatorCfg
 
 logger = logging.getLogger(__name__)
+
+
+class _PrimPathView:
+    """Minimal stand-in for :class:`FrameView` (``count``, ``prims``, ``prim_paths``) without any pose access.
+
+    Newton refuses a ``FrameView`` on prims that are physics bodies, which the sensor prim of a rigid gripper is.
+    """
+
+    def __init__(self, prim_path_expr: str, stage, num_envs: int):
+        # Newton clones the envs internally: the stage only holds the prims of the source env
+        self.prims = sim_utils.find_matching_prims(prim_path_expr, stage=stage)
+        self.prim_paths = [prim.GetPath().pathString for prim in self.prims]
+        self.count = num_envs
+
+    def get_world_poses(self, *args, **kwargs):
+        raise NotImplementedError("Poses of a sensor on a physics body are not available through the prim view.")
 
 
 class GelSightSensor(SensorBase):
@@ -401,8 +417,18 @@ class GelSightSensor(SensorBase):
             if self._image_augmentation is not None and self._image_augmentation.is_geometric:
                 motion = self._move_with_images(motion)
             if self._marker_augmentation is not None:
+                self._marker_positions[env_ids] = motion[env_ids, 1]
                 motion, _ = self._marker_augmentation.apply_tracking(motion)
             self._data.output[TactileOutput.MARKER_MOTION][env_ids] = motion[env_ids]
+
+    @property
+    def marker_positions(self) -> torch.Tensor:
+        """Positions (num_envs, M, 2) of the marker dots in the images, in the pixels of ``marker_motion``.
+
+        Unlike ``marker_motion[:, 1]``, without the tracker errors of ``marker_cfg.augmentation``.
+        """
+        motion = self.data.output[TactileOutput.MARKER_MOTION]
+        return motion[:, 1] if self._marker_positions is None else self._marker_positions
 
     def _move_with_images(self, marker_motion: torch.Tensor) -> torch.Tensor:
         """Applies shift, rotation and scale of ``tactile_image_augmentation`` to marker positions."""
@@ -431,27 +457,44 @@ class GelSightSensor(SensorBase):
     ####
     # Implementation of abstract methods of base sensor class
     def _resolve_gelpad_obj(self):
-        """Looks up the UIPC gelpad object via ``cfg.gelpad_prim_path``, unless one was passed to the constructor."""
+        """Looks up the UIPC gelpad object via ``cfg.gelpad_prim_path``, unless one was passed to the constructor.
+
+        Rigid gelpads have no UIPC object. Simulators which need one raise if ``gelpad_obj`` stays None.
+        """
         if self.gelpad_obj is not None or not self.cfg.gelpad_prim_path:
             return
         # lazy import: tacex works without tacex_uipc
-        from tacex_uipc import UipcSim
+        try:
+            from tacex_uipc import UipcSim
+        except ImportError:
+            return
 
         uipc_sim = UipcSim.instance()
         if uipc_sim is None:
-            raise RuntimeError(
-                f"GelSightSensor `{self.cfg.prim_path}` has `gelpad_prim_path` set, but there is no UipcSim."
-                " Set `uipc_sim` in the env cfg."
-            )
+            return
         for obj in uipc_sim.uipc_objects:
             if obj.cfg.prim_path == self.cfg.gelpad_prim_path:
                 self.gelpad_obj = obj
                 return
-        available = [obj.cfg.prim_path for obj in uipc_sim.uipc_objects]
-        raise RuntimeError(
-            f"No UIPC object with prim_path '{self.cfg.gelpad_prim_path}' found for GelSightSensor"
-            f" `{self.cfg.prim_path}`. Available UIPC objects: {available}"
-        )
+
+    def set_gelpad_visibility(self, visible: bool):
+        """Shows or hides the gelpad meshes below ``cfg.gelpad_prim_path``. Can be called while the simulation runs.
+
+        Collisions are not affected. Shown pads are also seen by the sensor camera.
+
+        Args:
+            visible: Whether the gelpad meshes are drawn.
+        """
+        if not self.cfg.gelpad_prim_path:
+            raise ValueError(f"GelSightSensor `{self.cfg.prim_path}`: set `gelpad_prim_path` to show or hide the gelpad.")
+        gelpads = sim_utils.find_matching_prims(self.cfg.gelpad_prim_path, stage=self.stage)
+        if not gelpads:
+            raise ValueError(f"No prim found for gelpad_prim_path '{self.cfg.gelpad_prim_path}'.")
+        visibility = UsdGeom.Tokens.inherited if visible else UsdGeom.Tokens.invisible
+        for gelpad in gelpads:
+            for prim in Usd.PrimRange(gelpad):
+                if prim.IsA(UsdGeom.Gprim):
+                    UsdGeom.Imageable(prim).CreateVisibilityAttr().Set(visibility)
 
     ####
     # MARK: _init_impl
@@ -465,7 +508,12 @@ class GelSightSensor(SensorBase):
         # NOTE: use Isaac Lab's view, not isaacsim.core.prims.XFormPrim. The Isaac Sim view registers a prim-deletion
         # callback that cannot be deregistered; once the view is dropped, the next prim deletion (e.g. the camera's
         # annotator detach on env close) hits a dead weakref and Kit terminates.
-        self._prim_view = FrameView(self.cfg.prim_path, device=self._device, validate_xform_ops=False, stage=self.stage)
+        try:
+            self._prim_view = FrameView(
+                self.cfg.prim_path, device=self._device, validate_xform_ops=False, stage=self.stage
+            )
+        except ValueError:  # Newton: the sensor prim is a physics body
+            self._prim_view = _PrimPathView(self.cfg.prim_path, self.stage, self._num_envs)
         # Check that sizes are correct
         if self._prim_view.count != self._num_envs:
             raise RuntimeError(
@@ -513,6 +561,8 @@ class GelSightSensor(SensorBase):
                 (self._num_envs, self.camera_resolution[1], self.camera_resolution[0], 3), device=self.cfg.device
             )
         self._resolve_gelpad_obj()
+        if self.cfg.gelpad_visible is not None:
+            self.set_gelpad_visibility(self.cfg.gelpad_visible)
 
         # Initialize sim approaches
         # NOTE: important, that this happens after the height map buffer was created, because the simulators read it.
@@ -555,6 +605,10 @@ class GelSightSensor(SensorBase):
             if data_type in augmented:
                 self._clean_outputs[data_type] = self._data.output[data_type].clone()
                 simulator.set_output_buffer(data_type, self._clean_outputs[data_type])
+        # where the dots of the gel really are, kept apart from the tracker errors of marker_motion
+        self._marker_positions: torch.Tensor | None = None
+        if self._marker_augmentation is not None and TactileOutput.MARKER_MOTION in self.cfg.data_types:
+            self._marker_positions = self._data.output[TactileOutput.MARKER_MOTION][:, 1].clone()
 
         # Create all env_ids buffer
         self._ALL_INDICES = torch.arange(self._num_envs, device=self._device, dtype=torch.long)
@@ -661,6 +715,9 @@ class GelSightSensor(SensorBase):
                 buffers.update({f"{data_type}/{key}": value for key, value in output.items()})
             elif isinstance(output, torch.Tensor):
                 buffers[data_type] = output
+        # delayed together with marker_motion
+        if TactileOutput.MARKER_MOTION in buffers and self._marker_positions is not None:
+            buffers["marker_positions"] = self._marker_positions
         return buffers
 
     def _copy_simulated_outputs(self, env_ids: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
@@ -910,6 +967,8 @@ class GelSightSensor(SensorBase):
             ),
             depth_clipping_behavior="max",
         )
+        if self.cfg.sensor_camera_cfg.renderer_cfg is not None:
+            self.camera_cfg.renderer_cfg = self.cfg.sensor_camera_cfg.renderer_cfg
         camera = Camera(cfg=self.camera_cfg)
         self._set_camera_scene_partition(prim_path)
         return camera
