@@ -2,7 +2,7 @@
 """Minimal multi-env scene: one GelSight Mini (Taxim) per env and indenters that are posed directly.
 
 No robot and no physics: Taxim only needs the depth image of the sensor camera, so the indenters are plain prims
-that are teleported in front of the camera, and the simulation only renders. Import only after the ``AppLauncher``
+that are teleported in front of the camera, and the simulation only renders. Import only after the simulation launch
 was started.
 """
 

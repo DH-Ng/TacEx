@@ -77,7 +77,7 @@ TacEx is released under the [MIT License](LICENSE), except where a folder or fil
 - [`simulation_approaches/fem_based/sim`](source/tacex/tacex/simulation_approaches/fem_based/sim/LICENSE): Apache-2.0
 - [`simulation_approaches/gpu_taxim/sim`](source/tacex/tacex/simulation_approaches/gpu_taxim/sim/LICENSE): MIT, Copyright (c) CMURoboTouch
 - [`simulation_approaches/experimental/pix2pix/pytorch_cyclegan_and_pix2pix`](source/tacex/tacex/simulation_approaches/experimental/pix2pix/pytorch_cyclegan_and_pix2pix/LICENSE): see its license file
-- Files with their own license header (e.g. BSD-3-Clause code from Isaac Lab) keep that license
+- Files with their own license header keep that license. Code taken or adapted from Isaac Lab is BSD-3-Clause, see [`licenses/isaaclab-LICENSE`](licenses/isaaclab-LICENSE)
 
 ## Acknowledgements
 

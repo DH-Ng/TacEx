@@ -35,17 +35,21 @@ https://github.com/spiriMirror/libuipc-samples/blob/main/python/1_hello_libuipc/
 
 """Launch Isaac Sim Simulator first."""
 import argparse
-from isaaclab.app import AppLauncher
+import contextlib
+from isaaclab.app import add_launcher_args, launch_simulation
 
 # create argparser
 parser = argparse.ArgumentParser(description="Showcase on how to use libuipc with Isaac Sim/Lab.")
-# append AppLauncher cli args
-AppLauncher.add_app_launcher_args(parser)
+# append simulation launcher cli args
+add_launcher_args(parser)
 # parse the arguments
 args_cli = parser.parse_args()
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 
 import numpy as np
 
@@ -204,7 +208,7 @@ if __name__ == "__main__":
     # run the main function
     main()
     # close sim app
-    simulation_app.close()
+    simulation.close()
 ```
 </details>
 
@@ -214,17 +218,21 @@ Before we import python modules, we first need to launch the Isaac Sim applicati
 
 ```python
 import argparse
-from isaaclab.app import AppLauncher
+import contextlib
+from isaaclab.app import add_launcher_args, launch_simulation
 
 # create argparser
 parser = argparse.ArgumentParser(description="Showcase on how to use libuipc with Isaac Sim/Lab.")
-# append AppLauncher cli args
-AppLauncher.add_app_launcher_args(parser)
+# append simulation launcher cli args
+add_launcher_args(parser)
 # parse the arguments
 args_cli = parser.parse_args()
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+simulation = contextlib.ExitStack()
+simulation.enter_context(launch_simulation(None, args_cli))
+import omni.kit.app
+
+simulation_app = omni.kit.app.get_app()
 ```
 
 This is the first crucial step for every `standalone` script in Isaac Sim.

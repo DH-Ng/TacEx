@@ -11,3 +11,5 @@ documentation for details.
    :caption: Contents:
 
    tutorials/calibrating_marker_sensor
+   tutorials/wandb_logging_rl
+   tutorials/live_plot_windows
