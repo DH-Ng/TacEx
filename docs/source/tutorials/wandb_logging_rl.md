@@ -1,6 +1,6 @@
 # Logging RL runs to Weights & Biases
 
-Examples use `TacEx-Assembly-Grasped-Franka-v0` with RSL-RL.  
+Examples use `TacEx-Assembly-PegInsert-Franka-v0` with RSL-RL.  
 You can find the files in `source/tacex_tasks/tacex_tasks assembly`.  
 Run all commands from the repository root.
 
@@ -15,7 +15,7 @@ uv run --with wandb==0.26.1 wandb login
 Train:
 
 ```bash
-uv run --with wandb==0.26.1 isaaclab train --rl_library rsl_rl --task TacEx-Assembly-Grasped-Franka-v0 \
+uv run --with wandb==0.26.1 isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-v0 \
     --viz none physics=newton_mjwarp \
     --logger wandb --log_project_name tacex_insertion \
     --run_name "baseline_$(git rev-parse --short HEAD)" \
@@ -33,7 +33,7 @@ uv run --with wandb==0.26.1 isaaclab train --rl_library rsl_rl --task TacEx-Asse
 Resume or play a run from wandb, using the reference printed at the start of training (you get `<entity>/tacex_insertion/<run_id>` by copying `run path` of a run in the Wandb browser ui):
 
 ```bash
-uv run --with wandb==0.26.1 isaaclab play --rl_library rsl_rl --task TacEx-Assembly-Grasped-Franka-v0 \
+uv run --with wandb==0.26.1 isaaclab play --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-v0 \
     physics=newton_mjwarp --viz newton_gl --checkpoint wandb:<entity>/tacex_insertion/<run_id>
 ```
 This continues the training run from the last iteration, but creates a new wandb run.
@@ -41,7 +41,7 @@ This continues the training run from the last iteration, but creates a new wandb
 To continue the wandb run:
 ```bash
 WANDB_RUN_ID=<run_id> WANDB_RESUME=must \
-uv run --with wandb==0.26.1 isaaclab play --rl_library rsl_rl --task TacEx-Assembly-Grasped-Franka-v0 \
+uv run --with wandb==0.26.1 isaaclab play --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-v0 \
     physics=newton_mjwarp --viz newton_gl --checkpoint wandb:<entity>/tacex_insertion/<run_id>
 ```
 
@@ -86,7 +86,7 @@ The video records the current visualizer view, so don't pause the rendering.
 ## Log your own metrics
 
 A curriculum term may return a number or a dict, which is logged under `Curriculum/<term name>`. It does not have to
-change anything. In `insertion_env_cfg.py`:
+change anything. In `assembly/grasped_env_cfg.py`:
 
 ```python
 def final_errors(env, env_ids):
@@ -99,7 +99,7 @@ def final_errors(env, env_ids):
     }
 
 
-# in InsertionCurriculumCfg
+# in GraspedCurriculumCfg
 final = CurrTerm(func=final_errors)
 ```
 

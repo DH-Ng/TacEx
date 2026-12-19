@@ -49,3 +49,13 @@ class PegInsertPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.008,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class GearMeshPPORunnerCfg(PegInsertPPORunnerCfg):
+    experiment_name = "tacex_gear_mesh"
+
+
+@configclass
+class NutThreadPPORunnerCfg(PegInsertPPORunnerCfg):
+    experiment_name = "tacex_nut_thread"

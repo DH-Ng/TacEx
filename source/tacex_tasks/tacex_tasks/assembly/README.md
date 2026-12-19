@@ -74,17 +74,37 @@ Differences to the NIST robot:
   scale up and down with it, Newton buffers only down.
 - On Newton the friction cone is elliptic with `impratio` 10.
 
-## `TacEx-Assembly-Grasped-Franka-v0`: insertion with a grasped part
+## Layout
 
-The task design of the Isaac Lab 2.x Factory task on the NIST env: same physics backends and arm actions as above, but
-the episode starts with the part between the closed fingers, right above the fixed asset.
+| Path | Content |
+|---|---|
+| `__init__.py` | Gym registrations |
+| `env_cfg.py` | NIST Factory env with the TacEx robot and arm actions, base of the other tasks |
+| `tasks/` | Tasks with a grasped part |
+| `mdp/` | Arm action term, reset events, observations, rewards and logged metrics |
+| `assets/` | Robot and part configurations |
+| `agents/` | RL agent configurations |
+| `episode_video.py` | Env which records whole episodes |
 
-The parts are those of the real setup, not the NIST ones (see `factory_assets.py`):
+## Tasks with a grasped part
 
-- The Isaac Lab Factory `factory_peg_8mm` and `factory_hole_8mm` (25 mm deep, 9 mm bore with chamfer).
-- A 150 x 150 x 12.7 mm plate with screw holes on a 25 mm grid instead of the NIST board. The hole block is screwed to
-  its centre with 4 screws, the plate lies on the table. The table is 1 cm below the robot base
-  (`TABLE_HEIGHT`), so the bottom of the hole is 6 mm above the base. The hole is at any yaw and within 0.1 m to the side in sim.
+| Task | Part | Success | Episode |
+|---|---|---|---|
+| `TacEx-Assembly-PegInsert-Franka-v0` | 8 mm peg into a 25 mm deep hole | 1 mm above the seated pose | 10 s |
+| `TacEx-Assembly-GearMesh-Franka-v0` | medium gear onto its shaft, between the small and large gear | 1 mm above the seated pose | 20 s |
+| `TacEx-Assembly-NutThread-Franka-v0` | M16 nut onto its bolt (2 mm pitch) | 3 mm below the bolt tip | 30 s |
+
+The task design of the Isaac Lab 2.x Factory tasks on the NIST env: same physics backends and arm actions as above, but
+the episode starts with the part between the closed fingers, above the fixed part. `tasks/grasped_env_cfg.py` holds what the
+tasks share, each `*_env_cfg.py` next to it describes its task with a `GraspedTaskCfg`.
+
+The parts are those of the real setup, not the NIST ones (see `assets/factory_assets.py`):
+
+- The Isaac Lab Factory parts: `factory_peg_8mm` and `factory_hole_8mm` (25 mm deep, 9 mm bore with chamfer), the gear
+  base with its three gears, and the M16 nut and bolt.
+- A 150 x 150 x 12.7 mm plate with screw holes on a 25 mm grid instead of the NIST board. The fixed part is on its centre
+  (the hole block is screwed on with 4 screws), the plate lies on the table. The table is 1 cm below the robot base
+  (`TABLE_HEIGHT`), so the bottom of the hole is 6 mm above the base. The position of the fixed part is randomized in sim.
 
 To build the real setup, print `tacex_assets/data/Props/factory_plate_150mm.stl` as it is oriented (nut pockets on the
 bed), solid or with many walls and high infill so that it does not give under the screws. Push M6 nuts into the pockets
@@ -92,32 +112,52 @@ under the holes you use and screw the parts on from above (M6 x 16 for the hole 
 base). The plate has to lie flat and be fixed to the table. The STL and the USD come from
 `scripts/tools/make_factory_plate.py`.
 
-- **Reset:** gelpad centre 40-60 mm above the hole and up to 50 mm to the side, gripper down with yaw up to 90 deg,
-  part offset in the gripper (not tilted, see
-  `_HELD_TILT`). The hole is 0.5-0.6 m in front of the robot (NIST also places it where the elbow hits its
-  limit). The states are sampled once into a bank of 4096, which is what makes resets cheap.
-- **Limits:** with the impedance actions, the target stays within 5 cm to the side of the hole, from 5 cm below to
-  7 cm above its tip, and the gripper tilts at most 10 deg from vertical (yaw is free). The box is centred on the noisy
-  hole position, so it works on the real robot, which has to apply the same limits. Start the policy inside the box:
-  from outside, the target jumps to its edge and the arm moves there. The measured pose can leave the limits slightly
-  under contact.
-- **Observations:** the actor gets the end-effector pose relative to a noisy (1 mm) hole position, its velocity and the
+- **Reset:** gripper down, part offset in the gripper (not tilted, see `_HELD_TILT`). The plate is 0.3-0.7 m in front of
+  the robot and up to 0.2 m to the side. The states are sampled once into a bank of 4096, which is what makes resets
+  cheap.
+
+  | Task | Gelpad centre above the tip, sideways | Gripper yaw | Plate yaw |
+  |---|---|---|---|
+  | peg | 65-85 mm, 50 mm | ±90 deg | any |
+  | gear | 35-55 mm, 50 mm | ±29 deg (fingers clear of the other gears) | ±15 deg |
+  | nut | 15-22 mm, 20 mm | 92-138 deg (room to screw in clockwise) | any |
+
+- **Limits:** with the impedance actions, the target stays within 5 cm to the side of the tip and in the height range
+  `target_z` of the task, and the gripper tilts at most 10 deg from vertical (yaw is free). The box is centred on the
+  noisy position of the fixed part, so it works on the real robot, which has to apply the same limits. Start the policy
+  inside the box: from outside, the target jumps to its edge and the arm moves there. The measured pose can leave the
+  limits slightly under contact.
+- **Observations:** the actor gets the end-effector pose relative to a noisy (1 mm) position of the tip of the fixed part, its velocity and the
   last action. The critic also gets the true poses of part and hole. No tactile signal yet.
 - **Reward:** the 2.x keypoint terms plus bonuses for an engaged and an inserted part, a term for centring the part over
-  the hole and one for the insertion depth of a centred part, penalty and recovery terms, and small penalties on the
+  the tip and one for the insertion depth of a centred part, a dead-end penalty, and small penalties on the
   executed action and its change. No gravity curriculum.
 - **Policy:** `rsl_rl` PPO with LSTM actor and critic, 512 envs.
 
 ```bash
-uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task TacEx-Assembly-Grasped-Franka-v0 --viz none physics=newton_mjwarp
+uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-v0 --viz none physics=newton_mjwarp
 ```
 
 `Curriculum/success_rate` and `Curriculum/engaged_rate` in the training log are the shares of episodes ending inserted
 or engaged.
 
-This env has no assembly `presets=`. Engaged and inserted are 22.5 mm and 1 mm above the seated pose, as in 2.x. The impedance actions are smoothed as in 2.x (`env.actions.arm_action.ema_factor`, default
+With variable stiffness, `Curriculum/stiffness/<axes>` is the commanded stiffness of each group averaged over the episode
+(N/m for `x`, `y`, `z`, Nm/rad for `rx`, `ry`, `rz`). `<axes>_phase` only averages the steps near the tip, with the part at
+most 5 mm above it.
+
+These envs have no assembly `presets=`. The impedance actions are smoothed as in 2.x (`env.actions.arm_action.ema_factor`, default
 0.125, 1 disables it), so a policy running on the real robot needs the same filter at 25 Hz. Unlike 2.x, roll and pitch of the
 gripper are limited instead of locked, so that the policy can correct a tilted part.
+
+### Gear meshing and nut threading
+
+Both have only been checked with a scripted controller, no policy has been trained on them yet. Their reward scales,
+thresholds and start ranges are first values.
+
+- Gear: the actor does not observe the yaw of the base, which is why it varies little.
+- Nut: the goal is the start of the thread, as the wrist cannot turn endlessly. Placed and pushed, the nut settles about
+  2.2 mm below the bolt tip; success needs it 3 mm below, which takes turning. Newton threads less reliably than PhysX
+  (the nut sticks more often), so prefer PhysX (the default) for this task.
 
 ### Debugging the env and its rewards
 
@@ -150,3 +190,12 @@ arrows for the camera, Space to pause rendering) stay as they are.
 uv run --no-sync python scripts/tools/teleop_env.py --viz newton_gl physics=newton_mjwarp
 uv run --no-sync python scripts/tools/teleop_env.py --viz none physics=newton_mjwarp --replay logs/teleop/<file>.pt
 ```
+
+## Videos
+
+With `--video`, each clip of these tasks holds exactly one episode of env `viewer.env_index`
+(see `episode_video.py`). `--video_interval` requests a clip every N env steps, which then starts with
+the next episode and ends when it does. `--video_length` does not set the clip length in training.
+For `play`, set it to at least the number of env steps of one episode, otherwise the clip is cut off.
+
+Download and combine the videos of a W&B run with `scripts/tools/wandb_videos.py`.

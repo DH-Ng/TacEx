@@ -8,7 +8,7 @@ import gymnasium as gym
 
 gym.register(
     id="TacEx-Assembly-NIST-Franka-v0",
-    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    entry_point=f"{__name__}.episode_video:EpisodeVideoEnv",
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.env_cfg:AssemblyEnvCfg",
@@ -16,12 +16,19 @@ gym.register(
     },
 )
 
-gym.register(
-    id="TacEx-Assembly-Grasped-Franka-v0",
-    entry_point="isaaclab.envs:ManagerBasedRLEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.insertion_env_cfg:InsertionEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{__name__}.insertion_ppo_cfg:InsertionPPORunnerCfg",
-    },
-)
+# Run commands:
+# uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-v0 --viz newton_gl physics=newton_mjwarp
+# uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-GearMesh-Franka-v0 --viz newton_gl physics=newton_mjwarp
+# uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-NutThread-Franka-v0 --viz newton_gl physics=newton_mjwarp
+
+
+for _name, _module in (("PegInsert", "peg_insert"), ("GearMesh", "gear_mesh"), ("NutThread", "nut_thread")):
+    gym.register(
+        id=f"TacEx-Assembly-{_name}-Franka-v0",
+        entry_point=f"{__name__}.episode_video:EpisodeVideoEnv", # overwrites video recorder with custom one that only records episodes of env 0 (from start to reset)
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": f"{__name__}.tasks.{_module}_env_cfg:{_name}EnvCfg",
+            "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:{_name}PPORunnerCfg",
+        },
+    )
