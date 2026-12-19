@@ -60,6 +60,9 @@ class CartesianImpedanceAction(ActionTerm):
         self._processed_actions = torch.zeros_like(self._raw_actions)
         self._smoothed_pose_actions = torch.zeros(self.num_envs, 6, device=self.device)
         self._previous_pose_actions = torch.zeros(self.num_envs, 6, device=self.device)
+        # per env sums of the commanded stiffness over the episode, over all steps and over those in ``stiffness_phase``
+        self._stiffness_sum = torch.zeros(self.num_envs, 2, 6, device=self.device)
+        self._stiffness_steps = torch.zeros(self.num_envs, 2, device=self.device)
         self._workspace_vis = None
         has_box = cfg.target_bounds is not None or cfg.tracker.workspace_limits is not None
         if has_box and cfg.newton_workspace_checkbox is not None:
@@ -121,6 +124,33 @@ class CartesianImpedanceAction(ActionTerm):
                 scales[:, list(axes)] = self._processed_actions[:, 6 + i : 7 + i]
             default = [self.cfg.tracker.translational_stiffness] * 3 + [self.cfg.tracker.rotational_stiffness] * 3
             self.tracker.set_gains(scales * torch.tensor(default, device=self.device))
+            self._record_stiffness()
+
+    def _record_stiffness(self) -> None:
+        phase = self.cfg.stiffness_phase
+        in_phase = torch.zeros(self.num_envs, device=self.device) if phase is None else phase(self._env).float()
+        weight = torch.stack((torch.ones_like(in_phase), in_phase), dim=-1)
+        self._stiffness_sum += weight.unsqueeze(-1) * self.tracker.stiffness_target.unsqueeze(1)
+        self._stiffness_steps += weight
+
+    def mean_stiffness(self, env_ids: Sequence[int]) -> dict[str, float]:
+        """Commanded stiffness of every group, averaged over the current episodes of ``env_ids`` [N/m, Nm/rad].
+
+        ``<axes>`` is the mean over all steps and ``<axes>_phase`` the one over the steps in
+        :attr:`CartesianImpedanceActionCfg.stiffness_phase`. Without any such step the entry is left out.
+        Empty with fixed stiffness.
+        """
+        if self.cfg.stiffness_range is None:
+            return {}
+        sums, steps = self._stiffness_sum[env_ids].sum(dim=0), self._stiffness_steps[env_ids].sum(dim=0)
+        means = {}
+        for phase, suffix in enumerate(("", "_phase")):
+            if steps[phase] == 0:
+                continue
+            for axes in self.cfg.stiffness_groups:
+                name = "".join(("x", "y", "z", "rx", "ry", "rz")[axis] for axis in axes)
+                means[name + suffix] = (sums[phase, list(axes)].mean() / steps[phase]).item()
+        return means
 
     def _update_workspace_vis(self, lower: torch.Tensor | None, upper: torch.Tensor | None) -> None:
         """Draws where targets can be: the target bounds, restricted to the workspace limits of the tracker.
@@ -146,6 +176,8 @@ class CartesianImpedanceAction(ActionTerm):
         self._raw_actions[env_ids] = 0.0
         self._smoothed_pose_actions[env_ids] = 0.0
         self._previous_pose_actions[env_ids] = 0.0
+        self._stiffness_sum[env_ids] = 0.0
+        self._stiffness_steps[env_ids] = 0.0
         self.tracker.reset(env_ids)
 
 
@@ -187,6 +219,9 @@ class CartesianImpedanceActionCfg(ActionTermCfg):
 
     rotation_scale: float = 0.097
     """Rotation for an action of 1 [rad]."""
+
+    stiffness_phase: Callable[[ManagerBasedEnv], torch.Tensor] | None = None
+    """Marks per env the steps whose stiffness is averaged separately, see :meth:`CartesianImpedanceAction.mean_stiffness`."""
 
     ema_factor: float = 1.0
     """Weight of the new pose action in the exponential moving average, in (0, 1]. 1 disables the smoothing.

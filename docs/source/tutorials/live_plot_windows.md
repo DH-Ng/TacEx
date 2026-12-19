@@ -55,7 +55,7 @@ windows are open.
 | `action/<i>` | the action manager |
 | `offset/height`, `offset/sideways` (mm) | only with a termination term `progress_context` which has `z_distance` and `xy_distance` |
 
-For example, in `TacEx-Assembly-Grasped-Franka-v0` are the offsets and the reward terms `keypoint_fine`, `engaged` and `success` open by default.  
+For example, in `TacEx-Assembly-PegInsert-Franka-v0` are the offsets and the reward terms `keypoint_fine`, `engaged` and `success` open by default.  
 
 An env without these terms shows its first six reward terms. 
 The reference lines of the offset plots are the heights and tolerance of the peg

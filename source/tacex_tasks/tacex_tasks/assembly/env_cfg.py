@@ -25,8 +25,8 @@ from isaaclab_tasks.utils import preset
 
 from tacex.controllers import CartesianImpedanceTrackerCfg
 
-from .actions import CartesianImpedanceActionCfg, last_action
-from .robot_cfg import GSMINI_NEWTON_CFG, GSMINI_PHYSX_CFG
+from .assets.robot_cfg import GSMINI_NEWTON_CFG, GSMINI_PHYSX_CFG
+from .mdp import CartesianImpedanceActionCfg, last_action
 
 _NIST_EE_BODY = "panda_fingertip_centered"
 _EE_BODY = "TCP"

@@ -6,15 +6,16 @@
 """PPO with LSTM actor and critic, after the ``rl_games`` config of the 2.x Factory task."""
 
 from isaaclab.utils.configclass import configclass
+
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg, RslRlRNNModelCfg
 
 
 @configclass
-class InsertionPPORunnerCfg(RslRlOnPolicyRunnerCfg):
+class PegInsertPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 128
     max_iterations = 400
     save_interval = 25
-    experiment_name = "tacex_insertion"
+    experiment_name = "tacex_peg_insert"
     obs_groups = {"actor": ["policy"], "critic": ["critic"]}
     actor = RslRlRNNModelCfg(
         rnn_type="lstm",

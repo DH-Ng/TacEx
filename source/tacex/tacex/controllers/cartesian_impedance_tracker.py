@@ -138,6 +138,12 @@ class CartesianImpedanceTracker:
         if damping is not None:
             self._damping_target[env_ids] = damping
 
+    @property
+    def stiffness_target(self) -> torch.Tensor:
+        """Commanded stiffness after the limits, shape (num_envs, 6) [N/m, Nm/rad]."""
+        self._init_buffers()
+        return self._stiffness_target
+
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
         """Restore the default gains and hold the pose the robot has at the next call of :meth:`apply`."""
         self._init_buffers()

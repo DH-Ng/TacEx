@@ -2,9 +2,9 @@
 # All rights reserved.
 #
 # SPDX-License-Identifier: MIT
-"""The Isaac Lab Factory 8 mm peg and hole, mounted on a 150 mm plate with a 25 mm screw grid.
+"""The Isaac Lab Factory parts, mounted on a 150 mm plate with a 25 mm screw grid.
 
-These are the parts of the real setup. The hole block is screwed to the centre of the plate.
+These are the parts of the real setup. The fixed part is screwed to the centre of the plate.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.assets import RigidObjectCfg
 from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.configclass import configclass
+
 from isaaclab_tasks.contrib.nist import factory_assets_cfg as nist_assets
 from isaaclab_tasks.contrib.nist.utils.pose_offset import Offset
 
@@ -90,6 +91,12 @@ def _factory_asset(cfg: RigidObjectCfg, usd_file: str) -> RigidObjectCfg:
 
 FACTORY_HOLE_8MM_CFG = _factory_asset(nist_assets.HOLE_8MM_CFG, "factory_hole_8mm.usd")
 FACTORY_PEG_8MM_CFG = _factory_asset(nist_assets.ROD_8MM_CFG, "factory_peg_8mm.usd")
+FACTORY_GEAR_BASE_CFG = _factory_asset(nist_assets.GEAR_BASE_CFG, "factory_gear_base.usd")
+FACTORY_GEAR_SMALL_CFG = _factory_asset(nist_assets.SMALL_GEAR_CFG, "factory_gear_small.usd")
+FACTORY_GEAR_MEDIUM_CFG = _factory_asset(nist_assets.MEDIUM_GEAR_CFG, "factory_gear_medium.usd")
+FACTORY_GEAR_LARGE_CFG = _factory_asset(nist_assets.LARGE_GEAR_CFG, "factory_gear_large.usd")
+FACTORY_BOLT_M16_CFG = _factory_asset(nist_assets.BOLT_M16_CFG, "factory_bolt_m16.usd")
+FACTORY_NUT_M16_CFG = _factory_asset(nist_assets.NUT_M16_CFG, "factory_nut_m16.usd")
 
 
 @configclass

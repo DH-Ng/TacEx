@@ -2,7 +2,7 @@
 # All rights reserved.
 #
 # SPDX-License-Identifier: MIT
-"""Generate the plate of ``TacEx-Assembly-Grasped-Franka-v0``: the STL to print and the USD for the simulation.
+"""Generate the plate of the grasped ``TacEx-Assembly-*`` tasks: the STL to print and the USD for the simulation.
 
 A 150 x 150 x 12.7 mm plate with a 6 x 6 grid of M6 holes at 25 mm and a pocket for an M6 nut under each of them.
 The hole in the centre has a counterbore on the underside, for a screw from below.
