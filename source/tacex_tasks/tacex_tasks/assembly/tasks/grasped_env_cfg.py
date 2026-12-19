@@ -84,6 +84,8 @@ class GraspedTaskCfg:
     grasp_point: Offset = MISSING
     """Pose of the held asset at the centre between the gelpads."""
     grasp_diameter: float = MISSING
+    grasp_jitter_z: float = 0.003
+    """Largest offset of the part along the gripper axis at reset [m]."""
 
     inserted_height: float = MISSING
     """Success: height of a centred part [m]."""
@@ -261,7 +263,7 @@ def _grasped_reset(task: GraspedTaskCfg) -> EventTerm:
             "gripper_grasp_quat": PANDA_HAND.gripper_center_grasp_point,
             "position_range": {
                 "x": (-0.003, 0.003),
-                "z": (-0.003, 0.003),
+                "z": (-task.grasp_jitter_z, task.grasp_jitter_z),
             },  # "x": (-0.0075, 0.0075), "z": (-0.005, 0.005)
             "tilt_range": (-_HELD_TILT, _HELD_TILT),
         },

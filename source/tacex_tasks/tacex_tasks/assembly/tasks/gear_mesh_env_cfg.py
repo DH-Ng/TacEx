@@ -25,15 +25,18 @@ GEAR_MESH_TASK = GraspedTaskCfg(
     tip=kpts.GEAR_BASE.medium_gear_tip_offset,
     assembled=kpts.GEAR_BASE.medium_gear_assembled_bottom_offset,
     held_origin=kpts.MEDIUM_GEAR.center_axis_bottom,
-    # on the hub, 2 mm below its top
-    grasp_point=Offset(pos=(_SHAFT_X, 0.0, 0.028)),
+    # above the hub top (30 mm), so that the sensor cases (16 mm half height) clear the wider teeth (up to 15 mm).
+    grasp_point=Offset(
+        pos=(_SHAFT_X, 0.0, 0.033)
+    ),  # Much higher than original, the pads hold too little of the hub and the gear slips out.
+    grasp_jitter_z=0.002,
     grasp_diameter=kpts.MEDIUM_GEAR.grasp_diameter,
     inserted_height=0.001,
     # 90 % of the shaft
     engaged_height=0.018,
     dead_end_height=0.016,
-    start_z=(0.035, 0.055),
-    target_z=(-0.01, 0.07),
+    start_z=(0.040, 0.060),
+    target_z=(-0.005, 0.075),
     # the fingers have to stay across the row of gears, the other gears are in the way otherwise
     start_yaw=(-0.5, 0.5),
     fixed_yaw=(-0.26, 0.26),
