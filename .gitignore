@@ -75,3 +75,5 @@ pyrightconfig.json
 
 # Dear ImGui window layout (e.g. Newton viewer)
 imgui.ini
+
+**/wandb_videos/*
