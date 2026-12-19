@@ -133,7 +133,7 @@ class InsertionObservationsCfg:
 
 
 # the reward manager multiplies the weights with the 0.04 s step
-_W = 25.0
+_W = 0.25
 
 
 @configclass
@@ -187,16 +187,16 @@ class InsertionRewardsCfg:
     action_penalty = RewTerm(func=mdp.action_penalty, weight=-0.01 * _W)
     action_rate_penalty = RewTerm(func=mdp.action_rate_penalty, weight=-0.1 * _W)
 
-    # Reward for pulling the peg back up when jammed -> encourage agent to recover from bad positions
-    recovery = RewTerm(
-        func=mdp.height_recovery_reward,
-        weight=_W * 0,
-        params={
-            "dead_end_height_offset": _DEAD_END_HEIGHT_OFFSET,
-            "misaligned_dist": _TOO_FAR_AWAY_THRESHOLD,
-            "max_upward_speed": 0.1,
-        },
-    )
+    # # Reward for pulling the peg back up when jammed -> encourage agent to recover from bad positions
+    # recovery = RewTerm(
+    #     func=mdp.height_recovery_reward,
+    #     weight=_W * 0,
+    #     params={
+    #         "dead_end_height_offset": _DEAD_END_HEIGHT_OFFSET,
+    #         "misaligned_dist": _TOO_FAR_AWAY_THRESHOLD,
+    #         "max_upward_speed": 0.1,
+    #     },
+    # )
 
 
 @configclass
