@@ -38,7 +38,7 @@ from datetime import datetime
 from isaaclab.app.sim_launcher import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--task", default="TacEx-Assembly-Grasped-Franka-v0")
+parser.add_argument("--task", default="TacEx-Assembly-PegInsert-Franka-v0")
 parser.add_argument("--record_dir", default="logs/teleop")
 parser.add_argument(
     "--record",
@@ -186,7 +186,7 @@ class Teleop:
         """Point the tool axis of the gizmo straight down, keeping its yaw."""
         if self.gizmo is None:
             return
-        from tacex_tasks.assembly.actions import limit_tilt
+        from tacex_tasks.assembly.mdp.actions import limit_tilt
 
         quat = torch.tensor(list(self.gizmo)[3:], dtype=torch.float32)[None]
         quat = limit_tilt(quat, 0.0)[0]
@@ -265,6 +265,9 @@ class Teleop:
             return action
         scale = pose_delta.new_tensor([self.arm.cfg.position_scale] * 3 + [self.arm.cfg.rotation_scale] * 3)
         command = (pose_delta / scale).clamp(-1.0, 1.0)
+        if self.arm.cfg.unidirectional_yaw:
+            # inverse of the mapping of the action term, counterclockwise turns become holding the yaw
+            command[:, 5] = (-2.0 * command[:, 5] - 1.0).clamp(-1.0, 1.0)
         # Undo the smoothing of the action term, so that the target of the controller is the gizmo. Feeding back the
         # measured pose through the filter makes the arm oscillate with growing amplitude.
         ema = self.arm.cfg.ema_factor
