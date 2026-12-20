@@ -95,6 +95,14 @@ FACTORY_GEAR_BASE_CFG = _factory_asset(nist_assets.GEAR_BASE_CFG, "factory_gear_
 FACTORY_GEAR_SMALL_CFG = _factory_asset(nist_assets.SMALL_GEAR_CFG, "factory_gear_small.usd")
 FACTORY_GEAR_MEDIUM_CFG = _factory_asset(nist_assets.MEDIUM_GEAR_CFG, "factory_gear_medium.usd")
 FACTORY_GEAR_LARGE_CFG = _factory_asset(nist_assets.LARGE_GEAR_CFG, "factory_gear_large.usd")
+# the medium gear with a stick to grasp it by, printable from the STL next to the USD
+# the mass is the one of the gear scaled by the added volume
+FACTORY_GEAR_MEDIUM_STICK_CFG = FACTORY_GEAR_MEDIUM_CFG.replace(
+    spawn=FACTORY_GEAR_MEDIUM_CFG.spawn.replace(
+        usd_path=f"{TACEX_ASSETS_DATA_DIR}/Props/factory_gear_medium_stick/factory_gear_medium_stick.usd",
+        mass_props=sim_utils.MassCfg(mass=0.016),
+    )
+)
 FACTORY_BOLT_M16_CFG = _factory_asset(nist_assets.BOLT_M16_CFG, "factory_bolt_m16.usd")
 FACTORY_NUT_M16_CFG = _factory_asset(nist_assets.NUT_M16_CFG, "factory_nut_m16.usd")
 

@@ -102,6 +102,9 @@ The parts are those of the real setup, not the NIST ones (see `assets/factory_as
 
 - The Isaac Lab Factory parts: `factory_peg_8mm` and `factory_hole_8mm` (25 mm deep, 9 mm bore with chamfer), the gear
   base with its three gears, and the M16 nut and bolt.
+- The medium gear has a stick with two flats (16 mm apart) on its hub, 50 mm overall like the peg, which it is grasped by. Print
+  `tacex_assets/data/Props/factory_gear_medium_stick/factory_gear_medium_stick.stl` standing on its teeth (licence next
+  to it).
 - A 150 x 150 x 12.7 mm plate with screw holes on a 25 mm grid instead of the NIST board. The fixed part is on its centre
   (the hole block is screwed on with 4 screws), the plate lies on the table. The table is 1 cm below the robot base
   (`TABLE_HEIGHT`), so the bottom of the hole is 6 mm above the base. The position of the fixed part is randomized in sim.
@@ -119,7 +122,7 @@ base). The plate has to lie flat and be fixed to the table. The STL and the USD 
   | Task | Gelpad centre above the tip, sideways | Gripper yaw | Plate yaw |
   |---|---|---|---|
   | peg | 65-85 mm, 50 mm | ±90 deg | any |
-  | gear | 35-55 mm, 50 mm | ±29 deg (fingers clear of the other gears) | ±15 deg |
+  | gear | 55-75 mm, 50 mm | ±29 deg (fingers clear of the other gears) | ±15 deg |
   | nut | 15-22 mm, 20 mm | 92-138 deg (room to screw in clockwise) | any |
 
 - **Limits:** with the impedance actions, the target stays within 5 cm to the side of the tip and in the height range
