@@ -107,6 +107,8 @@ class GraspedTaskCfg:
     target_z: tuple[float, float] = MISSING
     """Height range of the impedance target relative to the estimated tip [m]."""
     episode_length_s: float = 10.0
+    unidirectional_yaw: bool = False
+    """Let the impedance actions only turn the gripper clockwise, for screwing in."""
 
     @property
     def depth(self) -> float:
@@ -365,6 +367,7 @@ class GraspedEnvCfg(AssemblyEnvCfg):
                 )
                 action.target_center = _estimated_tip
                 action.max_tilt = _MAX_TILT
+                action.unidirectional_yaw = task.unidirectional_yaw
                 # also log the stiffness at the tip on its own: up to 5 mm above it, where contact happens
                 action.stiffness_phase = _near_tip
         # full gravity from the start

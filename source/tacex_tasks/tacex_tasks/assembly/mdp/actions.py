@@ -39,6 +39,8 @@ class CartesianImpedanceAction(ActionTerm):
     The target can be restricted to a box (:attr:`CartesianImpedanceActionCfg.target_bounds`) and to a tilt against
     the downward direction (:attr:`CartesianImpedanceActionCfg.max_tilt`).
 
+    With :attr:`CartesianImpedanceActionCfg.unidirectional_yaw` the yaw action only turns clockwise.
+
     All actions are clamped to [-1, 1]. The joint PD gains of the controlled joints are set to zero.
     """
 
@@ -98,6 +100,11 @@ class CartesianImpedanceAction(ActionTerm):
         self._smoothed_pose_actions.lerp_(clamped[:, :6], self.cfg.ema_factor)
         self._processed_actions[:, :3] = self._smoothed_pose_actions[:, :3] * self.cfg.position_scale
         self._processed_actions[:, 3:6] = self._smoothed_pose_actions[:, 3:6] * self.cfg.rotation_scale
+
+        if self.cfg.unidirectional_yaw:
+            # map [-1, 1] -> [0, -1] as in the 2.x Factory task, on a copy so that observations and penalties are unchanged
+            yaw = -0.5 * (self._smoothed_pose_actions[:, 5] + 1.0)
+            self._processed_actions[:, 5] = yaw * self.cfg.rotation_scale
 
         pos, quat = self.tracker.ee_pose_b
         rot_vec = self._processed_actions[:, 3:6]
@@ -219,6 +226,13 @@ class CartesianImpedanceActionCfg(ActionTermCfg):
 
     rotation_scale: float = 0.097
     """Rotation for an action of 1 [rad]."""
+
+    unidirectional_yaw: bool = False
+    """Map the yaw action (rotation about the root z axis) from [-1, 1] to [0, -1] times :attr:`rotation_scale`.
+
+    The frame can then only turn clockwise, seen from above, or hold its yaw. An action of 0 turns at half speed, so
+    that an untrained policy already screws in. A deployed policy needs the same mapping.
+    """
 
     stiffness_phase: Callable[[ManagerBasedEnv], torch.Tensor] | None = None
     """Marks per env the steps whose stiffness is averaged separately, see :meth:`CartesianImpedanceAction.mean_stiffness`."""

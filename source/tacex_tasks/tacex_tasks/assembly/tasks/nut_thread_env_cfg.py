@@ -42,6 +42,8 @@ NUT_THREAD_TASK = GraspedTaskCfg(
     # screwing in turns the gripper clockwise (yaw down), this leaves the wrist most of a turn
     start_yaw=(1.6, 2.4),
     episode_length_s=30.0,
+    # random yaw actions cancel out, the policy would not find the turning
+    unidirectional_yaw=True,
 )
 
 

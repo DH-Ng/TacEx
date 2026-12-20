@@ -156,8 +156,30 @@ thresholds and start ranges are first values.
 
 - Gear: the actor does not observe the yaw of the base, which is why it varies little.
 - Nut: the goal is the start of the thread, as the wrist cannot turn endlessly. Placed and pushed, the nut settles about
-  2.2 mm below the bolt tip; success needs it 3 mm below, which takes turning. Newton threads less reliably than PhysX
+  2.2 mm below the bolt tip; success needs it 3 mm below, which takes turning (see
+  [One-way yaw](#one-way-yaw-nut-threading)). Newton threads less reliably than PhysX
   (the nut sticks more often), so prefer PhysX (the default) for this task.
+
+### One-way yaw (nut threading)
+
+With `unidirectional_yaw=True` in the `GraspedTaskCfg` (only the nut task), the impedance actions turn the gripper
+only clockwise, seen from above, as in the 2.x Factory task. The smoothed yaw action `a` in [-1, 1] (action 6,
+rotation about the root z axis) sets the yaw target to the measured yaw plus `-0.5 * (a + 1) * rotation_scale`, once per env step:
+
+| `a` | Yaw target relative to the measured yaw |
+|---|---|
+| -1 | 0, hold |
+| 0 | -0.049 rad, half speed |
+| 1 | -0.097 rad, full speed |
+
+- **Why:** the random yaw actions of an untrained policy cancel out, so it does not find the turning which success
+  needs. With the mapping it screws from the start and only has to learn when to slow down or stop.
+- Only the commanded rotation is remapped. The last-action observation and the action penalties use the unmapped
+  actions.
+- A policy running on the real robot needs the same mapping.
+- The wrist can reach its joint limit: the reset leaves it most of a turn, and turning on for a whole episode is more.
+- `scripts/tools/teleop_env.py` inverts the mapping, so dragging the gizmo counterclockwise holds the yaw.
+- `joint_pos` actions are not affected.
 
 ### Debugging the env and its rewards
 
