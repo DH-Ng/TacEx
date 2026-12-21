@@ -3,7 +3,7 @@
 # All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-"""Reset terms of the grasped assembly tasks."""
+"""Reset and startup terms of the grasped assembly tasks."""
 
 from __future__ import annotations
 
@@ -112,3 +112,50 @@ def _fixed_position_noise(env: ManagerBasedRLEnv) -> torch.Tensor:
     if not hasattr(env, "_fixed_position_noise"):
         env._fixed_position_noise = torch.zeros(env.num_envs, 3, device=env.device)
     return env._fixed_position_noise
+
+
+def set_gelpad_compliance(env: ManagerBasedRLEnv, env_ids: torch.Tensor) -> None:
+    """Make the gelpads compliant in Newton (MuJoCo-Warp), which ignores the compliant contact of the PhysX material.
+
+    The gelpad shapes get a raw MuJoCo contact time constant (``gelpad_timeconst`` of the task), the friction
+    ``gelpad_friction`` and a contact priority above the other shapes, so that their softness is used for contacts with
+    them. Written on the Newton model and then synced to the solver. Does nothing with PhysX. A reset term which writes
+    once, since the Newton model does not exist yet at startup.
+    """
+    try:
+        from isaaclab_newton.physics import NewtonManager
+    except ImportError:
+        return
+    solver = getattr(NewtonManager, "_solver", None)
+    if solver is None or not hasattr(solver, "mjw_model"):
+        return
+    if getattr(env, "_gelpad_model_id", None) == id(solver.mjw_model):
+        return
+    env._gelpad_model_id = id(solver.mjw_model)
+
+    import numpy as np
+    import warp as wp
+    from newton import ModelFlags
+
+    model = NewtonManager.get_model()
+    pads = [i for i, label in enumerate(model.shape_label) if "gelpad" in label]
+    if not pads:
+        raise RuntimeError("No gelpad shapes in the Newton model.")
+    task = env.cfg.task
+
+    def write(array: wp.array, value) -> None:
+        values = array.numpy().copy()
+        values[pads] = value
+        array.assign(wp.array(values, dtype=array.dtype, device=array.device))
+
+    write(model.mujoco.solref, (task.gelpad_timeconst, 1.0))
+    write(model.mujoco.solref_mode, 1)  # raw MuJoCo solref
+    write(model.mujoco.geom_priority, 1)
+    write(model.shape_material_mu, task.gelpad_friction)
+    # the priority is only read when the solver is built
+    mapping = solver.mjc_geom_to_newton_shape.numpy()[0]
+    priority = solver.mjw_model.geom_priority
+    values = priority.numpy().copy()
+    values[np.isin(mapping, pads)] = 1
+    priority.assign(wp.array(values, dtype=priority.dtype, device=priority.device))
+    NewtonManager.add_model_change(ModelFlags.SHAPE_PROPERTIES)

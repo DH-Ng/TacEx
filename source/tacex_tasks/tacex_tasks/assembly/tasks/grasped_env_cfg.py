@@ -107,6 +107,12 @@ class GraspedTaskCfg:
     target_z: tuple[float, float] = MISSING
     """Height range of the impedance target relative to the estimated tip [m]."""
     episode_length_s: float = 10.0
+    gelpad_timeconst: float = 0.015
+    """Newton only: contact time constant [s] of the gelpads, larger is softer. The same for all parts: 0.015 holds peg,
+    gear and nut (1.1-1.4 mm indentation, PhysX gets 2.5 mm), 0.02-0.03 drops a part in some envs. The PhysX gelpads get
+    their compliance from the material in the USD."""
+    gelpad_friction: float = 1.5
+    """Newton only: sliding friction coefficient of the gelpads."""
     unidirectional_yaw: bool = False
     """Let the impedance actions only turn the gripper clockwise, for screwing in."""
 
@@ -351,6 +357,8 @@ class GraspedEnvCfg(AssemblyEnvCfg):
             mode="reset",
             params={"robot_cfg": SceneEntityCfg("robot", joint_names=["panda_finger_.*"])},
         )
+        # compliant gelpads for Newton, does nothing with PhysX
+        self.events.gelpad_compliance = EventTerm(func=mdp.set_gelpad_compliance, mode="reset")
         self.events.fixed_position_noise = EventTerm(
             func=mdp.reset_fixed_position_noise, mode="reset", params={"noise_std": _FIXED_NOISE_STD}
         )

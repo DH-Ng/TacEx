@@ -16,6 +16,7 @@ from .events import (
     reset_fixed_on_plate,
     reset_fixed_position_noise,
     reset_held_asset_between_fingers,
+    set_gelpad_compliance,
 )
 from .metrics import (
     commanded_stiffness,
