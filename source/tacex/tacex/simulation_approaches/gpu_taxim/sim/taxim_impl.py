@@ -13,6 +13,11 @@ ArrayType = TypeVar("ArrayType")
 DeviceType = TypeVar("DeviceType")
 
 
+MIN_FINAL_SIGMA_PX = 0.6
+"""Smallest width in pixels of the final blur of the deformation. The calibrated value is relative to the calibration
+resolution: at low resolutions it falls far below a pixel, so the stair steps of contact edges show up as jagged
+streaks in the image."""
+
 # All parameters ending in _rel will be multiplied by the width of the sensor image in pixels
 @dataclass(frozen=False)
 class SimulatorParameters:
@@ -50,6 +55,8 @@ class SimulatorParameters:
                 h_val = value[1]
                 w_val = tuple(e * shape[1] for e in w_val) if isinstance(w_val, tuple) else w_val * shape[1]
                 h_val = tuple(e * shape[0] for e in h_val) if isinstance(h_val, tuple) else h_val * shape[0]
+                if item == "deform_final_sigma":
+                    w_val, h_val = max(w_val, MIN_FINAL_SIGMA_PX), max(h_val, MIN_FINAL_SIGMA_PX)
                 return w_val, h_val
 
             return return_fn
