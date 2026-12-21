@@ -8,10 +8,12 @@ from collections.abc import Callable
 
 import cv2
 
+import isaaclab.sim as sim_utils
+
 from .markers import overlay_markers, render_markers
 
-MIN_WINDOW_WIDTH = 320
-"""Smaller images (e.g. a 32x24 height map) are shown in a window of at least this width."""
+MIN_IMAGE_WIDTH = 320
+"""Smaller images (e.g. a 32x24 height map) are shown with at least this width."""
 
 
 def to_rgba(
@@ -83,15 +85,25 @@ def marker_motion_image(
     return image
 
 
-class DebugImageWindows:
-    """UI windows which show an image per env, toggled by boolean attributes of the sensor prims.
+class SensorDebugWindow:
+    """Floating Kit window of one sensor, which shows the selected outputs of the selected env.
 
-    One instance per owner (sensor or simulator). Call :meth:`update` in the debug vis callback and :meth:`destroy`
-    when the owner is invalidated.
+    The window has a field for the env and one checkbox per output. The selection is stored in boolean attributes of the
+    sensor prims (``debug_<name>``), so setting them in code ticks the checkboxes, too.
+
+    Call :meth:`update` for every output in the debug vis callback and :meth:`destroy` when the sensor is invalidated.
+    Without the Kit GUI, nothing happens.
     """
 
-    def __init__(self):
-        self._windows: dict[tuple[str, int], tuple] = {}
+    _num_opened = 0
+    """Used to not open the windows on top of each other."""
+
+    def __init__(self, title: str):
+        self._title = title
+        self._window = None
+        self._entries: dict[str, dict] = {}
+        self._env_id = 0
+        self._prims = []
 
     def update(
         self,
@@ -100,47 +112,110 @@ class DebugImageWindows:
         get_image: Callable[[int], np.ndarray],
         attributes: tuple[str, ...] | None = None,
     ):
-        """Creates, refreshes or closes the windows of one image.
+        """Adds the output to the window if it is new and refreshes its image if it is selected.
 
         Args:
             prim_view: View of the sensor prims.
-            name: Name of the image, used in the window title.
-            get_image: Returns the RGBA image (see :func:`to_rgba`) of an env. Only called for enabled envs.
-            attributes: Prim attributes which enable the window (any of them). Default: ``debug_<name>``.
+            name: Name of the output, used as checkbox label.
+            get_image: Returns the RGBA image (see :func:`to_rgba`) of an env. Only called if the output is selected.
+            attributes: Prim attributes which select the output (any of them). Default: ``debug_<name>``.
         """
+        if not sim_utils.SimulationContext.instance().has_gui:
+            return
         attributes = attributes or (f"debug_{name}",)
-        for env_id, prim in enumerate(prim_view.prims):
-            key = (name, env_id)
-            # an attribute only exists if its output was requested
-            attrs = (prim.GetAttribute(attribute) for attribute in attributes)
-            if not any(attr and attr.Get() for attr in attrs):
-                self._close(key)
-                continue
-            image = get_image(env_id)
-            height, width = image.shape[:2]
-            if key not in self._windows:
-                self._windows[key] = self._open(f"{prim_view.prim_paths[env_id]}/{name}", width, height)
-            # the widget shows the new data of its provider, it does not have to be rebuilt
-            self._windows[key][1].set_bytes_data(image.flatten().data, [width, height])
+        self._prims = prim_view.prims
+        if self._window is None:
+            self._open(attributes)
+        # closed by the user
+        if not self._window.visible:
+            return
+        if name not in self._entries:
+            self._add_entry(name, attributes)
+
+        entry = self._entries[name]
+        enabled = self._is_enabled(entry, self._env_id)
+        entry["model"].set_value(enabled)
+        entry["image"].visible = enabled
+        if not enabled:
+            return
+        image = get_image(self._env_id)
+        height, width = image.shape[:2]
+        entry["image"].height = self._ui.Pixel(height * max(1.0, MIN_IMAGE_WIDTH / width))
+        # the widget shows the new data of its provider, it does not have to be rebuilt
+        entry["provider"].set_bytes_data(image.flatten().data, [width, height])
 
     def destroy(self):
-        """Closes all windows."""
-        for key in list(self._windows):
-            self._close(key)
+        """Closes the window."""
+        if self._window is None:
+            return
+        for entry in self._entries.values():
+            entry["provider"].destroy()
+        self._entries.clear()
+        self._window.destroy()
+        self._window = None
 
-    @staticmethod
-    def _open(title: str, width: int, height: int) -> tuple:
+    def _open(self, attributes: tuple[str, ...]):
         import omni.ui  # only available with the Kit GUI
 
-        scale = max(1.0, MIN_WINDOW_WIDTH / width)
-        window = omni.ui.Window(title, width=int(width * scale), height=int(height * scale))
-        provider = omni.ui.ByteImageProvider()
-        with window.frame:
-            omni.ui.ImageWithProvider(provider)
-        return window, provider
+        self._ui = omni.ui
+        # start with an env for which the output was already enabled in code
+        self._env_id = next(
+            (i for i in range(len(self._prims)) if self._is_enabled({"attributes": attributes}, i)), 0
+        )
+        offset = 40 * SensorDebugWindow._num_opened
+        SensorDebugWindow._num_opened += 1
+        self._window = omni.ui.Window(
+            self._title, width=MIN_IMAGE_WIDTH + 30, height=520, position_x=60 + offset, position_y=60 + offset
+        )
+        with self._window.frame:
+            with omni.ui.VStack(spacing=4):
+                with omni.ui.HStack(height=22, spacing=8):
+                    omni.ui.Label("Env", width=30)
+                    drag = omni.ui.IntDrag(min=0, max=max(len(self._prims) - 1, 0))
+                    drag.model.set_value(self._env_id)
+                    drag.model.add_value_changed_fn(lambda model: self._select_env(model.as_int))
+                self._toggles = omni.ui.VStack(height=0, spacing=2)
+                with omni.ui.ScrollingFrame():
+                    self._images = omni.ui.VStack(height=0, spacing=4)
 
-    def _close(self, key: tuple[str, int]):
-        if key in self._windows:
-            window, provider = self._windows.pop(key)
-            window.destroy()
-            provider.destroy()
+    def _add_entry(self, name: str, attributes: tuple[str, ...]):
+        entry = {"attributes": attributes, "provider": self._ui.ByteImageProvider()}
+        with self._toggles:
+            with self._ui.HStack(height=20, spacing=8):
+                entry["model"] = self._ui.CheckBox(width=20).model
+                self._ui.Label(name)
+        with self._images:
+            entry["image"] = self._ui.ImageWithProvider(entry["provider"], visible=False)
+        entry["model"].set_value(self._is_enabled(entry, self._env_id))
+        entry["model"].add_value_changed_fn(lambda model: self._on_toggled(entry, model.as_bool))
+        self._entries[name] = entry
+
+    def _on_toggled(self, entry: dict, enabled: bool):
+        # also called if the checkbox is only synchronized with the attributes
+        if enabled != self._is_enabled(entry, self._env_id):
+            self._set_enabled(entry, self._env_id, enabled)
+
+    def _select_env(self, env_id: int):
+        """Moves the selection of the outputs to another env."""
+        env_id = min(max(env_id, 0), len(self._prims) - 1)
+        if env_id == self._env_id:
+            return
+        # read all before writing: entries can share attributes
+        enabled = [self._is_enabled(entry, self._env_id) for entry in self._entries.values()]
+        for entry in self._entries.values():
+            self._set_enabled(entry, self._env_id, False)
+        for entry, value in zip(self._entries.values(), enabled):
+            if value:
+                self._set_enabled(entry, env_id, True)
+        self._env_id = env_id
+
+    def _is_enabled(self, entry: dict, env_id: int) -> bool:
+        # an attribute only exists if its output was requested
+        attrs = (self._prims[env_id].GetAttribute(attribute) for attribute in entry["attributes"])
+        return any(attr and attr.Get() for attr in attrs)
+
+    def _set_enabled(self, entry: dict, env_id: int, enabled: bool):
+        for attribute in entry["attributes"]:
+            attr = self._prims[env_id].GetAttribute(attribute)
+            if attr:
+                attr.Set(enabled)

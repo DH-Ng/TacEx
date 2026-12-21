@@ -27,7 +27,7 @@ class ContactSimulator(GelSightSimulator):
     Randomization, noise and dropout only affect these outputs; the height map and the indentation depth stay as they
     are.
 
-    Debug visualization: turn on the USD attribute ``debug_contact_depth`` or ``debug_contact_mask`` of a sensor prim to
+    Debug visualization: tick ``contact_depth`` or ``contact_mask`` in the debug window of the sensor to
     see the output as a grayscale image (depth: white = ``cfg.debug_vis_max_depth_mm`` or deeper).
     """
 
@@ -170,7 +170,7 @@ class ContactSimulator(GelSightSimulator):
         max_values = {TactileOutput.CONTACT_DEPTH: self.cfg.debug_vis_max_depth_mm, TactileOutput.CONTACT_MASK: 1.0}
         for data_type in self._output_buffers:
             # the sensor's output, i.e. including latency
-            self._debug_windows.update(
+            self.sensor._debug_window.update(
                 self.sensor.prim_view,
                 data_type,
                 lambda i: to_rgba(self.sensor._data.output[data_type][i], (0.0, max_values[data_type])),

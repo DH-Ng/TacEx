@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import torch
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -16,7 +17,7 @@ from .gelsight_sensor_data import GelSightSensorData
 from .latency import FrameDelayBuffer
 from .simulation_approaches.gelsight_simulator import GelSightSimulator
 from .tactile_output import SIMULATED_OUTPUTS, SimulatorSlot, TactileOutput
-from .utils.debug_vis import DebugImageWindows, to_rgba
+from .utils.debug_vis import SensorDebugWindow, to_rgba
 from .utils.image_augmentation import TactileImageAugmentation
 from .utils.markers import MarkerAugmentation, render_marker_image
 from .utils.tactile_viewer_panel import TactileViewerPanel
@@ -33,6 +34,32 @@ if TYPE_CHECKING:
     from .simulation_approaches.gelsight_simulator_cfg import GelSightSimulatorCfg
 
 logger = logging.getLogger(__name__)
+
+
+class _Flag:
+    """In-memory stand-in for a ``Usd.Attribute``."""
+
+    def __init__(self):
+        self.value = None
+
+    def Get(self):
+        return self.value
+
+    def Set(self, value):
+        self.value = value
+
+
+class _PrimStandIn:
+    """Holds the ``debug_<data_type>`` flags of the sensor of an env which has no prim on the stage."""
+
+    def __init__(self):
+        self._attributes: dict[str, _Flag] = {}
+
+    def CreateAttribute(self, name: str, type_name) -> _Flag:
+        return self._attributes.setdefault(name, _Flag())
+
+    def GetAttribute(self, name: str) -> _Flag | None:
+        return self._attributes.get(name)
 
 
 class _PrimPathView:
@@ -111,7 +138,8 @@ class GelSightSensor(SensorBase):
             if unknown:
                 raise ValueError(f"Latency is set for data types which are not in cfg.data_types: {sorted(unknown)}")
 
-        self._debug_windows = DebugImageWindows()
+        # the end of the path, e.g. "Robot/gelsight_mini_case"
+        self._debug_window = SensorDebugWindow("/".join(self.cfg.prim_path.split("/")[-2:]))
         self._set_debug_vis_flag = False
         self._debug_vis_is_initialized = False
 
@@ -744,19 +772,20 @@ class GelSightSensor(SensorBase):
         # we actually set the debug_vis in _initialize_impl, since we need the _prim_view, which
         # is only correctly initialized after _initialize_impl method (thats the case in ManagerBased workflow - in Direct workflow you can control it yourself)
         self._initialize_debug_vis_flag: bool = debug_vis
+        # toggled at runtime, i.e. after _initialize_impl
+        if getattr(self, "_debug_vis_is_initialized", False):
+            for simulator in self._simulators_with_requested_outputs():
+                simulator._set_debug_vis_impl(debug_vis)
+            if not debug_vis:
+                self._debug_window.destroy()
+        elif debug_vis and getattr(self, "_prim_view", None) is not None:
+            self._initialize_debug_vis(debug_vis)
 
     def _initialize_debug_vis(self, debug_vis: bool):
-        """Creates an USD attribute for the sensor assets, which can visualize the tactile image.
+        """Creates the USD attributes of the sensor prims, which select the outputs shown in the debug window.
 
-        Select the GelSight sensor case whose output you want to see in the Isaac Sim GUI,
-        i.e. the `gelsight_mini_case` Xform (not the mesh!).
-        Scroll down in the properties panel to "Raw Usd Properties" and click "Extra Properties".
-        There is an attribute called "show_tactile_image".
-        Toggle it on to show the sensor output in the GUI.
-
-        If only optical simulation is used, then only an optical img is displayed.
-        If only the marker simulatios is used, then only an image displaying the marker positions is displayed.
-        If both, optical and marker simulation, are used, then the images are overlaid.
+        In the Kit GUI, every sensor has a floating window in which the env and the outputs can be selected, see
+        :class:`SensorDebugWindow`. The selection can also be set in code with the ``debug_<data_type>`` attributes.
 
         > Method has to be called after the prim_view was initialized.
         """
@@ -764,7 +793,7 @@ class GelSightSensor(SensorBase):
         if debug_vis:
             # need to create the attribute for the debug_vis here since it depends on self._prim_view
             for prim in self._prim_view.prims:
-                # creates USD attributes for each data type, which can be found in the Isaac GUI under "Raw Usd Properties -> "Extra Properties"
+                # one attribute per data type
                 if TactileOutput.CAMERA_DEPTH in self.cfg.data_types:
                     attr = prim.CreateAttribute("debug_camera_depth", Sdf.ValueTypeNames.Bool)
                     attr.Set(False)
@@ -804,7 +833,7 @@ class GelSightSensor(SensorBase):
             (TactileOutput.MARKER_MOTION_IMAGE, (0, 1)),
         ):
             if name in self.cfg.data_types:
-                self._debug_windows.update(self._prim_view, name, lambda i: to_rgba(output[name][i], value_range))
+                self._debug_window.update(self._prim_view, name, lambda i: to_rgba(output[name][i], value_range))
 
         for simulator in self._simulators_with_requested_outputs():
             simulator._debug_vis_callback(event)
@@ -1004,6 +1033,5 @@ class GelSightSensor(SensorBase):
         if self.camera is not None:
             self.camera = None
 
-        self._debug_windows.destroy()
-        for simulator in self.simulators:
-            simulator._debug_windows.destroy()
+        self._debug_window.destroy()
+        self._debug_vis_is_initialized = False

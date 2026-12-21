@@ -224,7 +224,7 @@ class Pix2PixSimulator(GelSightSimulator):
     def _debug_vis_callback(self, event):
         if self.sensor.prim_view is None:
             return
-        self._debug_windows.update(
+        self.sensor._debug_window.update(
             self.sensor.prim_view,
             TactileOutput.TACTILE_RGB,
             lambda i: to_rgba(self.sensor.data.output[TactileOutput.TACTILE_RGB][i]),

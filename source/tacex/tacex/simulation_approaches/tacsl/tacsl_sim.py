@@ -445,7 +445,7 @@ class TacSLSimulator(GelSightSimulator):
 
     def _update_debug_windows(self, data_types: tuple[str, ...], title: str, get_image: Callable[[int], np.ndarray]):
         """Shows ``get_image(i)`` (RGB uint8) for every sensor with a USD attribute ``debug_<data_type>`` turned on."""
-        self._debug_windows.update(
+        self.sensor._debug_window.update(
             self.sensor.prim_view,
             title,
             lambda i: to_rgba(get_image(i), (0, 255)),
