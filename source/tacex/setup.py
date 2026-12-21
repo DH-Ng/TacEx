@@ -22,6 +22,7 @@ INSTALL_REQUIRES = [
     "nvidia-ml-py",
     "pre-commit",
     "scikit-learn",  # for fem-based simulator
+    "torchvision",  # tactile_pose dataset
     "opencv-python-headless-noffmpeg",  # same build as the one Isaac Sim depends on (two cv2 packages overwrite each other)
 ]
 
