@@ -30,7 +30,7 @@ GEAR_MESH_TASK = GraspedTaskCfg(
     held_origin=kpts.MEDIUM_GEAR.center_axis_bottom,
     # on the stick above the hub (30 to 55 mm): the sensor cases (16 mm half height) stay clear of the hub, and the
     # cable protectors of the fingers far above the hubs of the other gears
-    grasp_point=Offset(pos=(_SHAFT_X, 0.0, 0.048)),
+    grasp_point=Offset(pos=(_SHAFT_X, 0.0, 0.051)),
     grasp_jitter_z=0.002,
     # between the flats of the stick
     grasp_diameter=0.016,
@@ -38,8 +38,8 @@ GEAR_MESH_TASK = GraspedTaskCfg(
     # 90 % of the shaft
     engaged_height=0.018,
     dead_end_height=0.016,
-    start_z=(0.055, 0.075),
-    target_z=(0.010, 0.090),
+    start_z=(0.058, 0.078),
+    target_z=(0.013, 0.093),
     # the fingers have to stay across the row of gears, the other gears are in the way otherwise
     start_yaw=(-0.5, 0.5),
     fixed_yaw=(-0.26, 0.26),
