@@ -25,10 +25,25 @@ gym.register(
 for _name, _module in (("PegInsert", "peg_insert"), ("GearMesh", "gear_mesh"), ("NutThread", "nut_thread")):
     gym.register(
         id=f"TacEx-Assembly-{_name}-Franka-v0",
-        entry_point=f"{__name__}.episode_video:EpisodeVideoEnv", # overwrites video recorder with custom one that only records episodes of env 0 (from start to reset)
+        entry_point=f"{__name__}.episode_video:EpisodeVideoEnv",  # overwrites video recorder with custom one that only records episodes of env 0 (from start to reset)
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": f"{__name__}.tasks.{_module}_env_cfg:{_name}EnvCfg",
             "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:{_name}PPORunnerCfg",
         },
     )
+
+# The same tasks with tactile observations (see tasks/tactile_env_cfg.py). "Tactile" trains the keypoint estimator
+# during
+# RL, "TactilePose" uses a frozen one (env.tactile.extractor.checkpoint_path=<best.pt>).
+for _name in ("PegInsert", "GearMesh", "NutThread"):
+    for _variant in ("Tactile", "TactilePose"):
+        gym.register(
+            id=f"TacEx-Assembly-{_name}-Franka-{_variant}-v0",
+            entry_point=f"{__name__}.episode_video:EpisodeVideoEnv",
+            disable_env_checker=True,
+            kwargs={
+                "env_cfg_entry_point": f"{__name__}.tasks.tactile_env_cfg:{_name}{_variant}EnvCfg",
+                "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:{_name}TactilePPORunnerCfg",
+            },
+        )

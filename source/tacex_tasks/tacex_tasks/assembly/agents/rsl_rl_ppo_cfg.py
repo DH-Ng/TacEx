@@ -59,3 +59,19 @@ class GearMeshPPORunnerCfg(PegInsertPPORunnerCfg):
 @configclass
 class NutThreadPPORunnerCfg(PegInsertPPORunnerCfg):
     experiment_name = "tacex_nut_thread"
+
+
+@configclass
+class PegInsertTactilePPORunnerCfg(PegInsertPPORunnerCfg):
+    experiment_name = "tacex_peg_insert_tactile"
+    obs_groups = {"actor": ["policy", "tactile"], "critic": ["critic", "tactile"]}
+
+
+@configclass
+class GearMeshTactilePPORunnerCfg(PegInsertTactilePPORunnerCfg):
+    experiment_name = "tacex_gear_mesh_tactile"
+
+
+@configclass
+class NutThreadTactilePPORunnerCfg(PegInsertTactilePPORunnerCfg):
+    experiment_name = "tacex_nut_thread_tactile"

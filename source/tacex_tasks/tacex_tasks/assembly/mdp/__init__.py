@@ -43,11 +43,16 @@ from .rewards import (
     insertion_depth_reward,
     keypoint_reward,
     scale_based_keypoint_reward,
+    thread_progress_reward,
 )
+from .tactile import TactileKeypoints, extractor_log_dir, true_keypoints
 
 __all__ = [
     "CartesianImpedanceAction",
     "CartesianImpedanceActionCfg",
+    "TactileKeypoints",
+    "extractor_log_dir",
+    "true_keypoints",
     "action_penalty",
     "action_rate_penalty",
     "alignment_reward",
@@ -74,4 +79,5 @@ __all__ = [
     "reset_fixed_position_noise",
     "reset_held_asset_between_fingers",
     "scale_based_keypoint_reward",
+    "thread_progress_reward",
 ]

@@ -131,7 +131,7 @@ base). The plate has to lie flat and be fixed to the table. The STL and the USD 
   inside the box: from outside, the target jumps to its edge and the arm moves there. The measured pose can leave the
   limits slightly under contact.
 - **Observations:** the actor gets the end-effector pose relative to a noisy (1 mm) position of the tip of the fixed part, its velocity and the
-  last action. The critic also gets the true poses of part and hole. No tactile signal yet.
+  last action. The critic also gets the true poses of part and hole. Tactile signals: see [below](#tactile-observations).
 - **Reward:** the 2.x keypoint terms plus bonuses for an engaged and an inserted part, a term for centring the part over
   the tip and one for the insertion depth of a centred part, a dead-end penalty, and small penalties on the
   executed action and its change. No gravity curriculum.
@@ -151,6 +151,31 @@ most 5 mm above it.
 These envs have no assembly `presets=`. The impedance actions are smoothed as in 2.x (`env.actions.arm_action.ema_factor`, default
 0.125, 1 disables it), so a policy running on the real robot needs the same filter at 25 Hz. Unlike 2.x, roll and pitch of the
 gripper are limited instead of locked, so that the policy can correct a tilted part.
+
+## Tactile observations
+
+`TacEx-Assembly-{PegInsert,GearMesh,NutThread}-Franka-Tactile-v0` and `...-TactilePose-v0` are the tasks above with an
+observation group `tactile` (7 values): two keypoints on the axis of the held part in the TCP frame and a contact
+probability, estimated from the GelSight Mini(s) by `tacex.tactile_pose`. The critic also gets the true keypoints.
+
+| Task | Estimator |
+|---|---|
+| `Tactile` | trained on the rollouts, saved to `<log dir>/feature_extractor_*` |
+| `TactilePose` | frozen, from `env.tactile.extractor.checkpoint_path`; errors are added to its output |
+
+```bash
+uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-Tactile-v0 --viz none
+```
+
+`env.tactile.*` selects the sensors (`right`, `left`, `both`), the input (`rgb`, `depth`, `mask`) and more, see
+`TactileCfg` in `tasks/tactile_env_cfg.py`.
+
+- With Newton, the gelpads are compliant through `gelpad_timeconst` and `gelpad_friction` of the task (event
+  `set_gelpad_compliance`), the same for all parts: about 1.1-1.4 mm indentation, PhysX gets 2.5 mm. Override with
+  `env.task.gelpad_timeconst=...`; 0.02-0.03 drops the part in some envs.
+- The sensor cameras are rendered with Isaac RTX, so these tasks need Isaac Sim, also with Newton physics.
+- The peg is grasped 1 cm lower than in the task without tactile observations, else its end is outside the sensor view.
+- Camera rendering limits the number of envs; lower `--num_envs` if the GPU runs out of memory.
 
 ### Gear meshing and nut threading
 
