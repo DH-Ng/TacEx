@@ -9,11 +9,13 @@ The nut starts above the bolt. The wrist cannot turn endlessly, so the goal is t
 
 from __future__ import annotations
 
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.utils.configclass import configclass
 
 from isaaclab_tasks.contrib.nist import assembly_keypoints as kpts
 from isaaclab_tasks.contrib.nist.utils.pose_offset import Offset
 
+from .. import mdp
 from ..assets import factory_assets as parts
 from .grasped_env_cfg import GraspedEnvCfg, GraspedTaskCfg
 
@@ -40,7 +42,7 @@ NUT_THREAD_TASK = GraspedTaskCfg(
     start_z=(0.015, 0.022),
     target_z=(-0.01, 0.05),
     # screwing in turns the gripper clockwise (yaw down), this leaves the wrist most of a turn
-    start_yaw=(1.6, 2.4),
+    start_yaw=(2.1, 2.9),
     episode_length_s=30.0,
     # random yaw actions cancel out, the policy would not find the turning
     unidirectional_yaw=True,
@@ -50,3 +52,16 @@ NUT_THREAD_TASK = GraspedTaskCfg(
 @configclass
 class NutThreadEnvCfg(GraspedEnvCfg):
     task: GraspedTaskCfg = NUT_THREAD_TASK
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        # dense reward for screwing, the other terms hardly change between a nut which is put on and a screwed one
+        self.rewards.thread_progress = RewTerm(
+            func=mdp.thread_progress_reward,
+            weight=0.5,
+            params={
+                # the nut settles about 2.2 mm below the tip
+                "settle_height": self.task.depth - 0.0022,
+                "success_height": self.task.inserted_height,
+            },
+        )
