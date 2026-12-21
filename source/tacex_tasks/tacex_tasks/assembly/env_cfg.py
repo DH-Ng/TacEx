@@ -150,6 +150,9 @@ class AssemblyEnvCfg(FactoryEnvCfg):
         solver = self.sim.physics.newton_mjwarp.solver_cfg
         solver.cone = "elliptic"
         solver.impratio = 10.0
+        # 8 instead of the 16 of the NIST preset: the grasp (soft gelpads) is steadier and a step is faster, 4 or less
+        # starts to drop parts, see scripts/experiments/newton_gelpad_compliance.py
+        self.sim.physics.newton_mjwarp.num_substeps = 8
 
     def validate_config(self) -> None:
         # here and not in __post_init__, which runs before the command line overrides
