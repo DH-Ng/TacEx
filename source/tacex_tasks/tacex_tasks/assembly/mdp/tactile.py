@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ import isaaclab.utils.math as math_utils
 from isaaclab.managers import ManagerTermBase
 
 from tacex.latency import FrameDelayBuffer
-from tacex.tactile_pose import labels
+from tacex.tactile_pose import dataset, labels
 from tacex.tactile_pose.estimator import (
     FEATURE_DIM,
     TactileFeatureExtractor,
@@ -33,6 +34,29 @@ def extractor_log_dir(env_cfg) -> str:
     """Where the extractor of an env saves and looks for its checkpoints."""
     name = f"feature_extractor_{env_cfg.tactile.modality}_{env_cfg.tactile.sensors}"
     return os.path.join(env_cfg.log_dir or os.path.join("logs", "tactile_pose"), name)
+
+
+def _check_grasp_ranges(env_cfg, data_runs: dict[str, dict]) -> None:
+    """Warn if parts can be grasped further off than in the data of the frozen estimator."""
+    if env_cfg.events.reset_strategies is None:
+        return
+    object_name = env_cfg.tactile.object_name
+    trained = dataset.trained_grasp_ranges(data_runs, object_name)
+    if trained is None:
+        print(f"[INFO - Feature Extractor]: The checkpoint does not record the grasp ranges for '{object_name}'.")
+        return
+    # read from the reset event, which also holds the defaults of the task
+    params = env_cfg.events.reset_strategies.params["reset_term"].params["terms"]["reset_held_asset"].params
+    ranges = (
+        params["position_range"]["z"][1] * 1000,
+        params["position_range"]["x"][1] * 1000,
+        math.degrees(params["tilt_range"][1]),
+    )
+    if any(value > limit + 1e-3 for value, limit in zip(ranges, trained)):
+        print(
+            "[WARNING - Feature Extractor]: The grasp ranges (axial mm, lateral mm, tilt deg)"
+            f" {tuple(round(v, 2) for v in ranges)} go beyond those the estimator was trained on, {trained}."
+        )
 
 
 def part_keypoints(env: ManagerBasedRLEnv) -> torch.Tensor:
@@ -70,6 +94,8 @@ class TactileKeypoints(ManagerTermBase):
                 tactile.sensor_sides,
                 tactile.resolution,
             )
+            if not tactile.extractor.train:
+                _check_grasp_ranges(env.cfg, self.extractor.data_runs)
         self.bias_mm = torch.zeros((env.num_envs, 1, 3), device=env.device)
         # delays the labels like the sensors delay their contact outputs
         latency = self.sensors[0].cfg.latency

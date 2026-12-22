@@ -7,7 +7,7 @@ import math
 import pytest
 import torch
 
-from tacex.tactile_pose import TactilePoseNet, labels, load_model, save_checkpoint
+from tacex.tactile_pose import TactilePoseNet, dataset, labels, load_model, save_checkpoint
 from tacex.tactile_pose.estimator import (
     TactileFeatureExtractor,
     TactileFeatureExtractorCfg,
@@ -38,6 +38,27 @@ def test_checkpoint_roundtrip(tmp_path, sensors, modality, channels):
     assert (loaded.sensors, loaded.channels, loaded.input_type) == (sensors, channels, model.input_type)
     with pytest.raises(ValueError):
         load_model(tmp_path / "m.pt", object_name="nut")
+
+
+def test_shards_keep_the_data_record(tmp_path):
+    image = torch.zeros(2, 24, 32, 3, dtype=torch.uint8)
+    data = {"rgb": image, "ref": image, "kp_mm": torch.zeros(2, 2, 3), "contact": torch.ones(2, dtype=torch.bool)}
+    data |= {"obj_id": torch.zeros(2, dtype=torch.long), "episode": torch.arange(2)}
+    for i, (run_id, ranges) in enumerate([("a", [3.0, 2.0, 5.0]), ("a", [3.0, 2.0, 5.0]), ("b", [1.0, 4.0, 0.0])]):
+        meta = {"run_id": run_id, "source": "sim", "object": "peg", "grasp_ranges": ranges, "offsets": []}
+        dataset.save_shard(tmp_path / f"{i}.pt", data, meta)
+    runs = dataset.load_shards([tmp_path], (32, 24))["runs"]
+    assert runs["a"] == {"source": "sim", "object": "peg", "grasp_ranges": [3.0, 2.0, 5.0], "num_samples": 4}
+    assert dataset.trained_grasp_ranges(runs, "peg") == (3.0, 4.0, 5.0)
+    assert dataset.trained_grasp_ranges(runs, "gear") is None
+
+    # the record survives a model trained further during RL
+    model = TactilePoseNet(res=(32, 24))
+    save_checkpoint(model, tmp_path / "m.ckpt", ["peg"], {"data": runs})
+    cfg = TactileFeatureExtractorCfg(load_checkpoint=True, checkpoint_path=str(tmp_path / "m.ckpt"))
+    extractor = TactileFeatureExtractor(cfg, "cpu", str(tmp_path), "peg", "rgb", ("right",), (32, 24))
+    extractor.save(str(tmp_path / "next.ckpt"))
+    assert torch.load(tmp_path / "next.ckpt", weights_only=True)["extra"]["data"] == runs
 
 
 def test_extractor_trains_and_loads_frozen(tmp_path):

@@ -9,7 +9,7 @@ A shard is a ``.pt`` file with a dict:
   which were recorded (``rgb``, ``ref``, ``contact`` belong to the right one)
 - ``obj_id``: long (N,), index into ``labels.OBJECT_NAMES``
 - ``episode``: long (N,), samples of one grasp/episode share it (used for the train/val split)
-- ``meta``: dict with at least ``run_id`` and ``source`` ("sim" or "real")
+- ``meta``: dict with at least ``run_id`` and ``source`` ("sim" or "real"), see :data:`RUN_KEYS`
 """
 
 from __future__ import annotations
@@ -25,10 +25,18 @@ from .preprocess import resize, to_uint8, to_unit_nchw
 
 KEYS = ("rgb", "ref", "kp_mm", "contact", "obj_id", "episode")
 SENSOR_KEYS = ("rgb", "ref", "contact")
+RUN_KEYS = ("source", "object", "grasp_ranges", "randomize", "background_dir", "physics", "commit", "sim2real_commit")
+"""Entries of the shard ``meta`` which are kept with a model, as far as a shard has them."""
 
 
 def save_shard(path: Path, data: dict[str, torch.Tensor], meta: dict):
     torch.save({**{key: value.cpu() for key, value in data.items()}, "meta": meta}, path)
+
+
+def trained_grasp_ranges(runs: dict[str, dict], object_name: str) -> tuple[float, ...] | None:
+    """Largest ``grasp_ranges`` (axial mm, lateral mm, tilt deg) over the ``runs`` of a part, None if none has them."""
+    ranges = [r["grasp_ranges"] for r in runs.values() if r.get("object") == object_name and "grasp_ranges" in r]
+    return tuple(map(max, zip(*ranges))) if ranges else None
 
 
 def _resize_uint8(img: torch.Tensor, res: tuple[int, int]) -> torch.Tensor:
@@ -39,11 +47,12 @@ def _resize_uint8(img: torch.Tensor, res: tuple[int, int]) -> torch.Tensor:
 
 def load_shards(
     paths: list[str], res: tuple[int, int], sensors: tuple[str, ...] = ("right",)
-) -> dict[str, torch.Tensor]:
+) -> dict:
     """Concatenates all shards of the given files/directories, images resized to ``res`` (width, height).
 
     ``rgb``, ``ref`` (N, S, H, W, 3) and ``contact`` (N, S) hold the S ``sensors`` in the given order.
-    ``episode`` is renumbered so that it is unique over all runs.
+    ``episode`` is renumbered so that it is unique over all runs. ``runs`` maps each run id to its :data:`RUN_KEYS`
+    and its ``num_samples``.
     """
     files: list[Path] = []
     for path in map(Path, paths):
@@ -53,9 +62,13 @@ def load_shards(
 
     parts: dict[str, list[torch.Tensor]] = {key: [] for key in KEYS}
     episode_ids: dict[tuple[str, int], int] = {}
+    runs: dict[str, dict] = {}
     for file in files:
         shard = torch.load(file, map_location="cpu", weights_only=True)
         run_id = str(shard["meta"]["run_id"])
+        run = runs.setdefault(run_id, {"num_samples": 0})
+        run.update({key: shard["meta"][key] for key in RUN_KEYS if key in shard["meta"]})
+        run["num_samples"] += len(shard["episode"])
         shard["episode"] = torch.tensor(
             [episode_ids.setdefault((run_id, e), len(episode_ids)) for e in shard["episode"].tolist()],
             dtype=torch.long,
@@ -70,7 +83,7 @@ def load_shards(
             shard[key] = torch.stack(values, dim=1)
         for key in KEYS:
             parts[key].append(shard[key])
-    return {key: torch.cat(value) for key, value in parts.items()}
+    return {**{key: torch.cat(value) for key, value in parts.items()}, "runs": runs}
 
 
 def augment(rgb: torch.Tensor, ref: torch.Tensor, contact: torch.Tensor, num_sensors: int = 1):

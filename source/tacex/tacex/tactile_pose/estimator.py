@@ -92,6 +92,8 @@ class TactileFeatureExtractor:
         self.trained_objects: set[str] = set()
         self._has_normalization = False
 
+        self.data_runs: dict[str, dict] = {}
+        """Data the loaded model has been trained on, see :func:`~.dataset.load_shards`. Empty if unknown."""
         path = find_checkpoint(cfg, log_dir)
         if path is None:
             print("[INFO - Feature Extractor]: Training from scratch.")
@@ -104,7 +106,9 @@ class TactileFeatureExtractor:
             expected = input_type_of(modality, sensors)
             if self.model.input_type != expected:
                 raise ValueError(f"{path} was trained on '{self.model.input_type}', this env provides '{expected}'.")
-            self.trained_objects = set(torch.load(path, map_location="cpu", weights_only=True)["trained_objects"])
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+            self.trained_objects = set(checkpoint["trained_objects"])
+            self.data_runs = checkpoint["extra"].get("data", {})
             # fine-tuning on a new part is fine
             if not cfg.train and object_name not in self.trained_objects:
                 raise ValueError(f"{path} was trained on {sorted(self.trained_objects)}, not on '{object_name}'.")
@@ -112,14 +116,15 @@ class TactileFeatureExtractor:
         self.object_id = self.model.object_id(object_name)
 
         if cfg.train:
-            os.makedirs(log_dir, exist_ok=True)
             self.model.train()
             self.optimizer = torch.optim.Adam(self.model.parameters(), lr=cfg.learning_rate)
         else:
             self.model.eval().requires_grad_(False)
 
     def save(self, path: str):
-        save_checkpoint(self.model, path, sorted(self.trained_objects | {self.object_name}), {"step": self.step_count})
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        extra = {"step": self.step_count, "data": self.data_runs}
+        save_checkpoint(self.model, path, sorted(self.trained_objects | {self.object_name}), extra)
 
     def _prepare(self, images: torch.Tensor) -> torch.Tensor:
         """(N, S, H, W, C) -> (N * S, C, height, width) at the resolution of the model."""

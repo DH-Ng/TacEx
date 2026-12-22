@@ -51,6 +51,9 @@ The keypoints are set to zero if the probability is below 0.5, so the policy see
 - `kp_mean`/`kp_std` are taken from the first batch with contact (std at least 2 mm).
 - Two ways to get the data: during RL, every observation of the `...-Tactile-v0` tasks is a training sample and the model is saved to the log directory; or offline, from datasets recorded in simulation and with the real sensor
   (`dataset`, with augmentation), after which the `...-TactilePose-v0` tasks use the frozen model.
+- Offline training records its data in the checkpoint (`extra["data"]`: per run the source, part, number of samples,
+  grasp ranges, sensor randomization, physics and commits). A task with a frozen model warns if its grasp ranges go
+  beyond the recorded ones.
 - The grasp pose is randomised at reset (`env.tactile.grasp_ranges`), otherwise the labels hardly vary and the network would learn the mean.
 
 **Checks.** `labels.keypoint_errors` gives the mean keypoint distance, the error per TCP axis and the error of the axis
