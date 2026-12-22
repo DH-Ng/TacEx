@@ -1,7 +1,7 @@
 # Licence of factory_gear_medium_stick.{usd,stl}
 
 Derived from `factory_gear_medium.usd` of the Isaac Lab Factory assets. Modification by the TacEx developers: a grasp stick
-was added on top of the hub (see `scripts/tools/create_gear_stick.py`).
+was added on top of the hub (see `scripts/tools/assets/create_gear_stick.py`).
 
 The gear and gear shaft assets are courtesy of NIST, with minor modifications to clearances:
 https://www.nist.gov/el/intelligent-systems-division-73500/robotic-grasping-and-manipulation-assembly/assembly

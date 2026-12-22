@@ -9,7 +9,7 @@ The hole in the centre has a counterbore on the underside, for a screw from belo
 
 .. code-block:: bash
 
-    uv run --with manifold3d python scripts/tools/make_factory_plate.py
+    uv run --with manifold3d python scripts/tools/assets/make_factory_plate.py
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ HEAD_DIAMETER = 11.5
 HEAD_DEPTH = 6.5
 """Counterbore of the centre hole, for an M6 socket head."""
 
-OUTPUT = Path(__file__).parents[2] / "source/tacex_assets/tacex_assets/data/Props/factory_plate_150mm"
+OUTPUT = Path(__file__).parents[3] / "source/tacex_assets/tacex_assets/data/Props/factory_plate_150mm"
 
 
 def make_plate() -> Manifold:

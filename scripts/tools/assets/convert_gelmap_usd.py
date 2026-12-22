@@ -1,7 +1,7 @@
 """Converts a Taxim ``gelmap.npy`` into a gelpad USD mesh for UIPC and vice versa.
 
-    python scripts/tools/convert_gelmap_usd.py to_usd gelmap.npy gelpad.usd --params params.json
-    python scripts/tools/convert_gelmap_usd.py to_gelmap gelpad.usd gelmap.npy --params params.json
+    python scripts/tools/assets/convert_gelmap_usd.py to_usd gelmap.npy gelpad.usd --params params.json
+    python scripts/tools/assets/convert_gelmap_usd.py to_gelmap gelpad.usd gelmap.npy --params params.json
 
 Gel map: array (rows, cols) in calibration pixels, larger = farther from the camera.
 

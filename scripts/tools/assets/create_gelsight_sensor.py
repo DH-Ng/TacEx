@@ -14,7 +14,7 @@ The camera is given in the frame of the STL files. Both meshes must be in that s
 
 Example (STL files in mm, camera looking along +z of the CAD frame):
 
-    python scripts/tools/create_gelsight_sensor.py --case case.stl --gelpad gelpad.stl --stl_unit mm \\
+    python scripts/tools/assets/create_gelsight_sensor.py --case case.stl --gelpad gelpad.stl --stl_unit mm \\
         --camera_pos 0 0 0 --max_indentation_depth 2.5 --output my_sensor/MySensor.usd
 
 Calibration data for the optical/marker simulation is not created: it has to be recorded with the real sensor.
@@ -224,7 +224,7 @@ def write_sensor_cfg(output: Path, dims: dict, max_indentation_depth: float, res
     gel_x, gel_y, gel_z = (float(round(v, 6)) for v in dims["gelpad"])
     back, surface = float(round(dims["underside_distance"], 6)), float(round(dims["surface_distance"], 6))
     path = output.with_name(f"{name.lower()}_cfg.py")
-    path.write_text(f'''"""Sensor config for {output.name}, created by scripts/tools/create_gelsight_sensor.py.
+    path.write_text(f'''"""Sensor config for {output.name}, created by scripts/tools/assets/create_gelsight_sensor.py.
 
 Use it with ``prim_path`` set to the ``Case`` prim of the sensor. Add the simulation approaches (optical_sim_cfg etc.)
 with the calibration data of your sensor.

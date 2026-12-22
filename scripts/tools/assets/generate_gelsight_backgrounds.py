@@ -20,7 +20,7 @@ from pathlib import Path
 import cv2
 
 DEFAULT_CALIB = (
-    Path(__file__).resolve().parents[2]
+    Path(__file__).resolve().parents[3]
     / "source/tacex_assets/tacex_assets/data/Sensors/GelSight_Mini/calibs/taxim/640x480"
 )
 

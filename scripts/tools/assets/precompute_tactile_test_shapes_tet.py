@@ -3,7 +3,7 @@
 The data is stored on the mesh prim (``tet_points``, ``tet_indices``, ``tet_surf_points``, ``tet_surf_indices``, in the
 local frame of the mesh) and is used by UIPC objects with ``mesh_cfg=None``.
 
-    python scripts/tools/precompute_tactile_test_shapes_tet.py [--dry_run]
+    python scripts/tools/assets/precompute_tactile_test_shapes_tet.py [--dry_run]
 """
 
 import argparse

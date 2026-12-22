@@ -4,7 +4,7 @@ Both gelpads have the same mesh (local frame), so it is meshed once and stored o
 ``tet_indices``, ``tet_surf_points``, ``tet_surf_indices``), which UIPC objects with ``mesh_cfg=None`` use. Without it,
 each gelpad is meshed at every start with the default ``TetMeshCfg()``, which is also used here.
 
-    python scripts/tools/precompute_gelpad_tet.py [--dry_run]
+    python scripts/tools/assets/precompute_gelpad_tet.py [--dry_run]
 """
 
 import argparse

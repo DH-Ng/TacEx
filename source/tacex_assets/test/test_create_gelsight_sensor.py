@@ -1,4 +1,4 @@
-"""Checks ``scripts/tools/create_gelsight_sensor.py`` with simple box meshes. Does not need Isaac Sim.
+"""Checks ``scripts/tools/assets/create_gelsight_sensor.py`` with simple box meshes. Does not need Isaac Sim.
 
 Run:  python -m pytest source/tacex_assets/test/test_create_gelsight_sensor.py -v
 """
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pxr import Usd, UsdGeom, UsdPhysics
 
-_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "tools" / "create_gelsight_sensor.py"
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "tools" / "assets" / "create_gelsight_sensor.py"
 _spec = importlib.util.spec_from_file_location("create_gelsight_sensor", _SCRIPT)
 tool = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tool)

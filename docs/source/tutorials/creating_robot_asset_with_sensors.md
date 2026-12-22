@@ -22,7 +22,7 @@ First, open the Isaac GUI.
 > `Case.usd` and `Gelpad.usd` only reference its two parts, so changes belong into `GelSight_Mini.usd`.
 
 >[!NOTE]
-> For another sensor geometry, `scripts/tools/create_gelsight_sensor.py` creates such an asset and its sensor config
+> For another sensor geometry, `scripts/tools/assets/create_gelsight_sensor.py` creates such an asset and its sensor config
 > from STL meshes of the case and gelpad, the camera pose and the maximum indentation depth (see `--help`).
 
 >[!NOTE]

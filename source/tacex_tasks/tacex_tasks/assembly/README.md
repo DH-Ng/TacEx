@@ -113,7 +113,7 @@ To build the real setup, print `tacex_assets/data/Props/factory_plate_150mm.stl`
 bed), solid or with many walls and high infill so that it does not give under the screws. Push M6 nuts into the pockets
 under the holes you use and screw the parts on from above (M6 x 16 for the hole block; check the length for the gear
 base). The plate has to lie flat and be fixed to the table. The STL and the USD come from
-`scripts/tools/make_factory_plate.py`.
+`scripts/tools/assets/make_factory_plate.py`.
 
 - **Reset:** gripper down, part offset in the gripper (not tilted, see `_HELD_TILT`). The plate is 0.3-0.7 m in front of
   the robot and up to 0.2 m to the side. The states are sampled once into a bank of 4096, which is what makes resets

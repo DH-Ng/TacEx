@@ -20,7 +20,7 @@ class TaximRandomizationCfg(GelSightRandomizationCfg):
     background_dir: str | None = None
     """Folder with images (png, jpg, or npy in RGB order) of the sensor without contact. Each env gets a random one of
     them as background (takes precedence over ``TaximSimulatorCfg.background_img_path``); ``background_mode`` sets how
-    contact is rendered on it. E.g. generated with ``scripts/tools/generate_gelsight_backgrounds.py``."""
+    contact is rendered on it. E.g. generated with ``scripts/tools/assets/generate_gelsight_backgrounds.py``."""
 
     contact_scale: tuple[float, float] | None = None
     """"gaussian": ``contact_scale``, uniform. E.g. (0.2, 0.5)."""

@@ -7,7 +7,7 @@ Only needs ``pxr`` and ``trimesh`` (no Isaac Sim app). ``pxr`` from the Isaac Si
 
     E=<conda env>
     L=$(ls -d $E/lib/python3.11/site-packages/isaacsim/extscache/omni.usd.libs-*)
-    PYTHONPATH=$L LD_LIBRARY_PATH=$E/lib:$L/bin $E/bin/python scripts/tools/make_tactile_test_shapes_solid.py [--dry_run]
+    PYTHONPATH=$L LD_LIBRARY_PATH=$E/lib:$L/bin $E/bin/python scripts/tools/assets/make_tactile_test_shapes_solid.py [--dry_run]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import numpy as np
 import trimesh
 from pxr import Usd, UsdGeom, Vt
 
-_REPO = pathlib.Path(__file__).resolve().parents[2]
+_REPO = pathlib.Path(__file__).resolve().parents[3]
 _SHAPES_DIR = _REPO / "source/tacex_assets/tacex_assets/data/Props/tactile_test_shapes"
 
 # load the module directly: importing the `tacex_uipc` package pulls in Isaac Sim
