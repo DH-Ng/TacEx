@@ -115,6 +115,13 @@ class GraspedTaskCfg:
     """Newton only: sliding friction coefficient of the gelpads."""
     unidirectional_yaw: bool = False
     """Let the impedance actions only turn the gripper clockwise, for screwing in."""
+    yaw_joint_margin: float | None = None
+    """Stop the yaw of the impedance actions this far before the wrist joint limit [rad]. None: no stop."""
+    yaw_hold_below: float = -1.0
+    """With :attr:`unidirectional_yaw`, yaw actions up to this value hold the yaw."""
+    nullspace_stiffness: float = 0.0
+    """Stiffness of the impedance controller towards the default joint positions in its nullspace [Nm/rad], which keeps
+    the elbow in place. 0 disables it."""
 
     @property
     def depth(self) -> float:
@@ -376,6 +383,9 @@ class GraspedEnvCfg(AssemblyEnvCfg):
                 action.target_center = _estimated_tip
                 action.max_tilt = _MAX_TILT
                 action.unidirectional_yaw = task.unidirectional_yaw
+                action.yaw_joint_margin = task.yaw_joint_margin
+                action.yaw_hold_below = task.yaw_hold_below
+                action.tracker.nullspace_stiffness = task.nullspace_stiffness
                 # also log the stiffness at the tip on its own: up to 5 mm above it, where contact happens
                 action.stiffness_phase = _near_tip
         # full gravity from the start

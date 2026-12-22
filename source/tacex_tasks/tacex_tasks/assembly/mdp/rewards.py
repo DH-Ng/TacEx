@@ -102,13 +102,14 @@ def insertion_depth_reward(env: ManagerBasedRLEnv, hole_depth: float = 0.025):
     return context.position_centered * (1.0 - context.z_distance / hole_depth).clamp(0.0, 1.0)
 
 
-def thread_progress_reward(env: ManagerBasedRLEnv, settle_height: float, success_height: float) -> torch.Tensor:
-    """Share of the way which a centred part has gone from where it settles by itself to success, both above assembled.
+def thread_progress_reward(env: ManagerBasedRLEnv, settle_height: float, full_height: float) -> torch.Tensor:
+    """Share of the way which a centred part has gone from where it settles by itself to ``full_height``, both above
+    assembled.
 
     For screwing: a nut which is only put on rests at ``settle_height`` and gets 0, it only gets lower by turning.
     """
     context = env.termination_manager.get_term_cfg("progress_context").func
-    progress = (settle_height - context.z_distance) / (settle_height - success_height)
+    progress = (settle_height - context.z_distance) / (settle_height - full_height)
     return context.position_centered * progress.clamp(0.0, 1.0)
 
 

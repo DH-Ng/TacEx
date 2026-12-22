@@ -92,7 +92,7 @@ Differences to the NIST robot:
 |---|---|---|---|
 | `TacEx-Assembly-PegInsert-Franka-v0` | 8 mm peg into a 25 mm deep hole | 1 mm above the seated pose | 10 s |
 | `TacEx-Assembly-GearMesh-Franka-v0` | medium gear onto its shaft, between the small and large gear | 1 mm above the seated pose | 20 s |
-| `TacEx-Assembly-NutThread-Franka-v0` | M16 nut onto its bolt (2 mm pitch) | 3 mm below the bolt tip | 30 s |
+| `TacEx-Assembly-NutThread-Franka-v0` | M16 nut onto its bolt (2 mm pitch) | 2.5 mm below the bolt tip | 30 s |
 
 The task design of the Isaac Lab 2.x Factory tasks on the NIST env: same physics backends and arm actions as above, but
 the episode starts with the part between the closed fingers, above the fixed part. `tasks/grasped_env_cfg.py` holds what the
@@ -173,20 +173,83 @@ uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegIns
 - With Newton, the gelpads are compliant through `gelpad_timeconst` and `gelpad_friction` of the task (event
   `set_gelpad_compliance`), the same for all parts: about 1.1-1.4 mm indentation, PhysX gets 2.5 mm. Override with
   `env.task.gelpad_timeconst=...`; 0.02-0.03 drops the part in some envs.
-- The sensor cameras are rendered with Isaac RTX, so these tasks need Isaac Sim, also with Newton physics.
+- By default the sensor cameras are rendered with Isaac RTX, so these tasks need Isaac Sim, also with Newton physics.
+  With Newton they also run without Isaac Sim, with the depth of the sensors ray cast against the Newton model
+  (`tacex.raycast_depth`, same depth as RTX):
+
+  ```bash
+  uv run --no-sync isaaclab train --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-Tactile-v0 --viz none \
+      physics=newton_mjwarp env.tactile.depth_source=raycast env.render_marker=null
+  ```
+
+  `env.render_marker=null` is needed, else Isaac Sim is started anyway.
 - The peg is grasped 1 cm lower than in the task without tactile observations, else its end is outside the sensor view.
 - Camera rendering limits the number of envs; lower `--num_envs` if the GPU runs out of memory.
 
+### Playing a policy with the estimator visualization
+
+```bash
+uv run --no-sync isaaclab play --rl_library rsl_rl --task TacEx-Assembly-PegInsert-Franka-TactilePose-v0 --num_envs 4 \
+    --viz newton_gl physics=newton_mjwarp env.tactile.depth_source=raycast env.render_marker=null \
+    env.tactile.debug_vis=true 'env.tactile.marker_offset=[0.0,0.07,0.0]' \
+    env.tactile.extractor.checkpoint_path=$PWD/checkpoints/tactile_pose/peg_right_rgb.pt \
+    --checkpoint <policy>/model_<iteration>.pt
+```
+
+- `env.tactile.extractor.checkpoint_path` is the estimator, `--checkpoint` the policy. The policy has to be trained on a
+  `Tactile` or `TactilePose` task; those of the tasks without tactile observations have other inputs. For a policy from
+  W&B, see [W&B logging](../../../../docs/source/tutorials/wandb_logging_rl.md).
+- Tactile images: in the viewer sidebar, open "Tactile", enter the envs (e.g. `0`) and tick "Show image window".
+- Keypoints: true (red) and estimated (blue), shifted by `marker_offset` from the part, only shown during contact.
+- Nut: use the `NutThread` task and `nut_right_rgb.pt`.
+
 ### Gear meshing and nut threading
 
-Both have only been checked with a scripted controller, no policy has been trained on them yet. Their reward scales,
-thresholds and start ranges are first values.
+The gear task has only been checked with a scripted controller, no policy has been trained on it yet. The reward scales,
+thresholds and start ranges of both tasks are first values.
 
 - Gear: the actor does not observe the yaw of the base, which is why it varies little.
-- Nut: the goal is the start of the thread, as the wrist cannot turn endlessly. Placed and pushed, the nut settles about
-  2.2 mm below the bolt tip; success needs it 3 mm below, which takes turning (see
-  [One-way yaw](#one-way-yaw-nut-threading)). Newton threads less reliably than PhysX
+- Nut: the goal is "nut threaded: ≥ 2.5 mm below the tip", the start of the thread, as the wrist cannot turn endlessly
+  (see [What counts as success](#what-counts-as-success-nut-threading)). Newton threads less reliably than PhysX
   (the nut sticks more often), so prefer PhysX (the default) for this task.
+
+### What counts as success (nut threading)
+
+An episode is a success if, **at its end**, the nut is at least 2.5 mm below the bolt tip and its axis is less than 2.5 mm
+sideways of the bolt's. The episode does not stop at success. Tilt is not checked, and neither is the angle turned.
+Placed and pushed without turning, the nut settles about 2.2 mm below the tip.
+
+All metrics are shares of the episodes ending that deep and centred:
+
+| `Curriculum/` | Below the bolt tip | Meaning |
+|---|---|---|
+| `engaged_rate` | 2.0 mm | the nut is on the bolt, no turning needed |
+| `success_rate_2x_depth` | 2.25 mm | success depth of the 2.x Factory task, for comparison. Logged only |
+| `success_rate` | 2.5 mm | **success**: nut threaded |
+| `screwed_rate` | 3.0 mm | screwed further than needed |
+
+The depth stands in for "the nut is on the thread", which a pull upwards tests directly. With
+`scripts/demos/assembly/screw_after_policy.py` (`held_after_policy`) after an early policy (64 envs, Newton), a nut counts as held if
+it is not dropped and rises less than 2 mm:
+
+| | Turning | Yaw held |
+|---|---|---|
+| Held by the thread | 52 | 11 |
+| 2.5 mm deep (held) | 38 (38) | 1 (0) |
+| 2.25 mm deep (held) | 54 (49) | 4 (0) |
+
+So `success_rate` rarely counts a nut which comes off, but misses some which are held.
+
+**Why `success_rate_2x_depth` at 2.25 mm:**
+
+- It is the depth at which the 2.x Factory task counted success (`0.375 * pitch` above its target, 3 mm below the tip),
+  so results can be compared at the same depth. 2.x also required a gripper yaw, which this metric does not check, and
+  ran on PhysX.
+- It is closer to the number of held nuts than 2.5 mm (54 vs 52 counted, 49 of them held).
+
+It is not the success criterion, as it is only 0.05 mm below where an unturned nut settles: more of the counted nuts come
+off, and a small change of the physics or the parts could let unturned nuts count. Some nuts are held without turning, so the pull alone does not prove threading. The `threaded`
+rates which the script prints need a scripted turn of more than 90 deg and are 0 with `--turns 0`.
 
 ### One-way yaw (nut threading)
 
@@ -200,12 +263,17 @@ rotation about the root z axis) sets the yaw target to the measured yaw plus `-0
 | 0 | -0.049 rad, half speed |
 | 1 | -0.097 rad, full speed |
 
+The nut task holds for every `a` up to -0.8 (`yaw_hold_below`) and turns linearly faster from there.
+
 - **Why:** the random yaw actions of an untrained policy cancel out, so it does not find the turning which success
   needs. With the mapping it screws from the start and only has to learn when to slow down or stop.
 - Only the commanded rotation is remapped. The last-action observation and the action penalties use the unmapped
   actions.
 - A policy running on the real robot needs the same mapping.
-- The wrist can reach its joint limit: the reset leaves it most of a turn, and turning on for a whole episode is more.
+- The reset leaves the wrist most of a turn, turning on for a whole episode is more. The yaw fades out 0.3 rad before
+  the limit of `panda_joint7` and stops 0.1 rad before it (`yaw_joint_margin`). A policy on the real robot needs the
+  same stop. Disable it with `env.actions.arm_action.yaw_joint_margin=null` (`env.task.*` overrides do not reach the
+  action term). Nullspace control (`nullspace_stiffness` of the task, off) did not help against the elbow motion.
 - `scripts/tools/teleop_env.py` inverts the mapping, so dragging the gizmo counterclockwise holds the yaw.
 - `joint_pos` actions are not affected.
 
