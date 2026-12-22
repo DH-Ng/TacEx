@@ -28,10 +28,6 @@ Example call:
 isaaclab -p ./scripts/benchmarking/tactile_sim_performance/run_ball_rolling_experiment.py --env uipc --num_envs 1 --debug_vis
 ```
 
-To visualize the tactile output:
-- select a `gelsight_mini_case` Xform prim.
-- scroll down to `Raw USD Properties/Extra Properties` at the bottom
-- toggle `debug_tactile_rgb` on
-  - should be directly under `Extra Properties` (see image below)
-
-![](image.png)
+To visualize the tactile output, use the floating window `GelSight <prim_path>`, which each sensor with `debug_vis` opens:
+- select the env with `Env` (drag, or double click to type)
+- tick the outputs, e.g. `tactile_rgb`
