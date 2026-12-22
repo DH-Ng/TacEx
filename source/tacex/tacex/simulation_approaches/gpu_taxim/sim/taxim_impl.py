@@ -37,6 +37,10 @@ class SimulatorParameters:
     deform_model: str = "gaussian"
     """How the gel deforms: "gaussian" (Taxim's pyramid of Gaussian blurs around the contact, see ``contact_scale``)
     or "sheet" (experimental: a stretched sheet over the object, see ``stretched_sheet.py``; torch backend only)."""
+    contact_blend_sigma_mm: float = 0.2
+    """Experimental, "gaussian" with the torch backend: width of a Gaussian which blends the boundary between the pixels
+    that keep their height and the blurred gel around them. 0 (original Taxim) switches per pixel, which shows up as
+    dotted lines along steep edges of an object."""
     sheet_length_mm: float = 0.6
     """"sheet": distance over which the deformation decays around a contact."""
     sheet_bending_mm: float = 0.0
@@ -110,7 +114,7 @@ class TaximImpl(Generic[ArrayType, DeviceType], ABC):
             default_params = json.load(f)
         # parameters which calibration files do not have to contain
         default_params["sensor"].setdefault("gelmap_pixmm", default_params["sensor"]["pixmm"])
-        for name in ("deform_model", "sheet_length_mm", "sheet_bending_mm", "sheet_iterations"):
+        for name in ("deform_model", "contact_blend_sigma_mm", "sheet_length_mm", "sheet_bending_mm", "sheet_iterations"):
             default_params["simulator"].setdefault(name, getattr(SimulatorParameters, name))
 
         params = self.__update_dict_recursive(default_params, params) if params is not None else default_params

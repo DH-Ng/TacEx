@@ -653,6 +653,17 @@ class TaximTorch(torch.nn.Module, TaximImpl[torch.Tensor, torch.device]):
                     height_map_blurred, sigma[0] * blur_scale, sigma[1] * blur_scale
                 )
             height_map_blurred[mask] = joined_height_map[mask]
+        # experimental: additionally smooth a narrow band around the boundary of the kept pixels, which else is a stair
+        # step of whole pixels. The rest of the image stays as it is.
+        if self.sim_params.contact_blend_sigma_mm > 0:
+            # size of a pixel of the height map
+            pixel_mm = self.sensor_params.pixmm * self.sensor_params.width / height_map.shape[2]
+            sigma = (self.sim_params.contact_blend_sigma_mm / pixel_mm,) * 2
+            coverage = self.__gaussian_blur(mask.float().unsqueeze(0), sigma)[0]
+            band = (4.0 * coverage * (1.0 - coverage)).clamp(0.0, 1.0)  # 1 on the boundary, 0 away from it
+            smooth = self.__gaussian_blur(height_map_blurred.unsqueeze(0), sigma)[0]
+            height_map_blurred = torch.lerp(height_map_blurred, smooth, band)
+
         height_map_blurred = self.__gaussian_blur(
             height_map_blurred.unsqueeze(0),
             self.sim_params.deform_final_sigma(height_map.shape[1:]),
