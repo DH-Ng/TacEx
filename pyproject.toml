@@ -23,6 +23,13 @@ skrl = ["isaaclab-dev[skrl]"]
 rl-games = ["isaaclab-dev[rl-games]"]
 # OVRTX renderer
 ovrtx = ["isaaclab-dev[ovrtx]"]
+# pytetwild, to tetrahedralize surface meshes for volume deformables
+tetrahedralization = ["isaaclab-dev[tetrahedralization]"]
+
+[dependency-groups]
+# Installed by every `uv sync` / `uv run`, so a sync without `--extra` flags does not remove Isaac Sim or pytetwild.
+# Skip with `--no-default-groups`.
+dev = ["isaaclab-dev[isaacsim,tetrahedralization]"]
 
 [tool.uv]
 package = false
