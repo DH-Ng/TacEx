@@ -6,8 +6,14 @@ link of the robot (Newton has no deformable-to-rigid attachment for volume meshe
 
 Usage:
     uv run --extra isaacsim python scripts/demos/pick_up/pick_up_soft_newton.py --viz newton_gl
-    # soft cube instead of the rigid one (experimental: the gels follow the gripper, but the cube is not lifted yet)
+    # soft cube instead of the rigid one (experimental, uses more substeps and solver iterations: about 3x slower)
     ... pick_up_soft_newton.py --viz newton_gl --soft_cube
+    # grasp one of the tactile test shapes, its relief facing one of the pads, with the tactile images in the viewer
+    ... pick_up_soft_newton.py --viz newton_gl --shape obj_06_parallel_lines
+    # hold the arm still and press all tactile test shapes into one pad, one after another
+    ... pick_up_soft_newton.py --viz newton_gl --press
+    # gelpads as finer regular tet grid instead of the precomputed tet mesh of the UIPC asset
+    ... pick_up_soft_newton.py --viz newton_gl --gel_mesh grid
     # compare with ADMM coupling; solver settings are fields of `Tuning`
     ... pick_up_soft_newton.py --viz newton_gl --coupler admm [--pinning admm] [--set substeps=8 admm_rho=100]
 """
@@ -19,6 +25,7 @@ import ast
 import contextlib
 import dataclasses
 import time
+from pathlib import Path
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
@@ -30,13 +37,13 @@ class Tuning:
     # time stepping and VBD
     physics_hz: int = 60  # physics and coupling rate
     substeps: int = 4  # Newton substeps per step
-    vbd_iterations: int = 10
+    vbd_iterations: int = 40  # with 10 the free gel surface runs ~3 mm ahead of its pinned back when the arm moves
     contact_buffer: int = 8192  # VBD rigid_body_particle_contact_buffer_size
     # gels and soft contact
     cell_size_mm: float = 1.0  # edge length of the gel tet grid cells
     poissons_ratio: float = 0.45
-    soft_ke: float | None = None  # penalty soft contact stiffness, None: 0 with ADMM, 1e4 otherwise
-    soft_kd: float | None = None  # soft contact damping, None: 0 with ADMM, 1e-3 otherwise
+    soft_ke: float | None = None  # penalty soft contact stiffness, None: 0 with ADMM (rigid object), 1e4 otherwise
+    soft_kd: float | None = None  # soft contact damping, None: 0 with ADMM (rigid object), 1e-3 otherwise
     # grip force feedback (--coupler vbd)
     contact_stiffness: float = 8.0e4  # gel contact stiffness per finger [N/m], a spring inside the finger drive
     fb_damping: float = 150.0  # extra finger drive damping while the pad touches the object [N s/m]
@@ -59,8 +66,9 @@ class Tuning:
     # soft cube (--soft_cube)
     cube_cell_mm: float = 5.0  # a 2 mm mesh sags heavily under its own weight (VBD does not converge)
     self_contact_radius: float = 4e-4
-    # self-contact caps the speed of every node at about 0.85 * margin / 2 per substep, so the margin has to be large
-    self_contact_margin: float = 2e-2
+    # self-contact caps the speed of every node at about 0.85 * margin / 2 per substep. A much larger margin (20 mm)
+    # leaves gel nodes stuck to the cube, which pulls them into long strings
+    self_contact_margin: float = 4e-3
     self_contact_exclusion: float = 0.1  # ignore contacts of nodes closer than this at rest: only gel <-> cube is left
     air_height: float = 0.0  # the cube starts this high above the ground and is held there by the gripper
     cube_gravity: bool = True  # the soft cube has a weight ...
@@ -72,17 +80,32 @@ parser = argparse.ArgumentParser(description="Pick up a cube with a Franka that 
 parser.add_argument(
     "--object", default="cube", choices=("cube", "peg"), help="peg: Factory 8 mm peg (cylinder d=8 mm, h=50 mm, 19 g)."
 )
+parser.add_argument(
+    "--shape",
+    default=None,
+    help="Grasp this tactile test shape (e.g. obj_06_parallel_lines) instead of the cube. Implies --tactile.",
+)
+parser.add_argument(
+    "--press",
+    action="store_true",
+    help="Press the tactile test shapes into the +y gelpad while the arm holds still. Implies --tactile.",
+)
 parser.add_argument("--cube_size", type=float, default=0.05, help="Edge length of the cube [m].")
 parser.add_argument("--cube_mass", type=float, default=0.05, help="Mass of the cube [kg].")
 parser.add_argument(
     "--soft_cube",
     action="store_true",
-    help="Soft (VBD) cube instead of the rigid one. Experimental: it is not picked up yet.",
+    help="Soft (VBD) cube instead of the rigid one. Experimental, slower than the rigid cube.",
 )
 parser.add_argument("--cube_youngs_modulus", type=float, default=0.1e6, help="Young's modulus of the soft cube [Pa].")
 parser.add_argument("--friction", type=float, default=5.0, help="Friction coefficient of the gelpads and the object.")
 parser.add_argument("--pad_youngs_modulus", type=float, default=0.15e6, help="Young's modulus of the gel [Pa].")
-parser.add_argument("--indentation", type=float, default=0.001, help="Gel compression per pad at the grasp [m].")
+parser.add_argument(
+    "--indentation",
+    type=float,
+    default=None,
+    help="Commanded gel compression per pad at the grasp [m]. Default: 0.001, with --shape 0.0028 to show the relief.",
+)
 parser.add_argument(
     "--finger_speed",
     type=float,
@@ -109,6 +132,18 @@ parser.add_argument(
     choices=("kinematic", "admm"),
     help="kinematic: pinned gel nodes with kinematic targets; admm: ADMM attachments (needs --coupler admm).",
 )
+parser.add_argument(
+    "--tactile",
+    action="store_true",
+    help="Simulate the GelSight Minis: depth of the deforming gelpads, ray cast (no Kit), and Taxim images of it.",
+)
+parser.add_argument(
+    "--gel_mesh",
+    default="uipc",
+    choices=("uipc", "grid"),
+    help="Tet mesh of the soft pads. uipc: mesh of uipc_gelpads.usd; grid: finer regular grid (cell_size_mm),"
+    " slower and its free surface lags more when the arm moves.",
+)
 parser.add_argument("--log_grip", action="store_true", help="Print the estimated pad<->cube contact forces.")
 parser.add_argument("--debug_vis", action="store_true", help="Show the simulation mesh of the soft pads.")
 parser.add_argument("--max_steps", type=int, default=0, help="Stop after N steps (0 = run until closed).")
@@ -117,6 +152,8 @@ add_launcher_args(parser)
 args_cli = parser.parse_args()
 
 TUNE = Tuning()
+if args_cli.soft_cube:  # gel <-> cube is soft self-contact only, it does not hold with the rigid-cube values
+    TUNE.substeps, TUNE.vbd_iterations = 10, 30
 for item in args_cli.set:
     name, _, value = item.partition("=")
     if name not in {f.name for f in dataclasses.fields(Tuning)} or not value:
@@ -135,6 +172,29 @@ RENDER_EVERY = max(1, round(TUNE.physics_hz / 60))  # physics steps per rendered
 if args_cli.object == "peg":
     args_cli.cube_size, args_cli.cube_mass = 0.008, 0.019  # width between the fingers, mass
 OBJ_HEIGHT = 0.05 if args_cli.object == "peg" else args_cli.cube_size
+OBJ_POS, OBJ_ROT = (0.5, 0.0), (0.0, 0.0, 0.0, 1.0)
+OBJ_CENTER = (0.0, 0.0)
+"""Offset (x, y) [m] of the object center from its body origin."""
+
+SHAPES_DIR = Path(__file__).resolve().parents[3] / "source/tacex_assets/tacex_assets/data/Props/tactile_test_shapes"
+SHAPES = sorted(SHAPES_DIR.glob("*.usd"))
+if args_cli.shape or args_cli.press:
+    if args_cli.soft_cube or args_cli.coupler != "vbd" or args_cli.object == "peg":
+        parser.error("--shape and --press need the rigid object and --coupler vbd")
+    args_cli.tactile = True
+if args_cli.shape:
+    if args_cli.shape not in [p.stem for p in SHAPES]:
+        parser.error(f"--shape: expected one of {', '.join(p.stem for p in SHAPES)}")
+    # 16 x 16 x 20 mm block, origin in the center of the relief face at +z: lay it down with the relief towards +y
+    args_cli.cube_size, args_cli.cube_mass, OBJ_HEIGHT = 0.02, 0.02, 0.016
+    OBJ_POS, OBJ_ROT = (0.5, 0.01), (-0.7071068, 0.0, 0.0, 0.7071068)
+    OBJ_CENTER = (0.0, -0.01)
+
+if args_cli.indentation is None:
+    args_cli.indentation = 0.0028 if args_cli.shape else 0.001
+
+PRESS_STEPS = 90  # steps per shape with --press
+PRESS_DEPTH = 0.0012  # [m]
 
 simulation = contextlib.ExitStack()
 simulation.enter_context(launch_simulation(None, args_cli))
@@ -143,7 +203,6 @@ import omni.kit.app
 simulation_app = omni.kit.app.get_app()
 
 import traceback
-from pathlib import Path
 
 import carb
 import isaaclab.sim as sim_utils
@@ -186,9 +245,6 @@ the footprint is the full 25.3 x 20.8 mm, the front is a shallow dome 4.0 mm in 
 
 def gel_tet_mesh_usd(size=None, cell_mm=None, tag="gelpad") -> Path:
     """Writes the gelpad as regular tet grid (5 tets per cell, centered at the origin) to ``~/.cache/tacex``."""
-    # imported after Kit started: an earlier import would load the pip USD libraries instead of Kit's
-    from pxr import Gf, Usd, UsdGeom, Vt
-
     dims = GEL_SIZE if size is None else size
     cell = (TUNE.cell_size_mm if cell_mm is None else cell_mm) * 1e-3
     counts = [max(1, round(d / cell)) for d in dims]
@@ -240,7 +296,30 @@ def gel_tet_mesh_usd(size=None, cell_mm=None, tag="gelpad") -> Path:
     negative = np.einsum("ij,ij->i", np.cross(b - a, c - a), d - a) < 0
     tets[negative] = tets[negative][:, [0, 2, 1, 3]]
 
-    dst = Path.home() / ".cache/tacex/newton" / f"{tag}_tet_{cell * 1e3:.2f}mm_dome3.usda"
+    return write_tet_usd(f"{tag}_tet_{cell * 1e3:.2f}mm_dome3", points, tets)
+
+
+def uipc_tet_mesh_usd() -> Path:
+    """Writes the precomputed gelpad tet mesh of the UIPC asset, centered at the origin, to ``~/.cache/tacex``."""
+    from pxr import Usd
+
+    from tacex_assets import TACEX_ASSETS_DATA_DIR
+
+    # left and right pad have the same mesh, its points are in the gelpad link frame
+    path = f"{TACEX_ASSETS_DATA_DIR}/Robots/Franka/GelSight_Mini/Gripper/uipc_gelpads.usd"
+    stage = Usd.Stage.Open(path)
+    prim = stage.GetPrimAtPath("/panda/gsmini_gelpad_left/mesh")
+    points = np.array(prim.GetAttribute("tet_points").Get(), dtype=np.float64)
+    tets = np.array(prim.GetAttribute("tet_indices").Get()).reshape(-1, 4)
+    points -= (points.min(axis=0) + points.max(axis=0)) / 2
+    return write_tet_usd("gelpad_tet_uipc", points, tets)
+
+
+def write_tet_usd(name: str, points: np.ndarray, tets: np.ndarray) -> Path:
+    # imported after Kit started: an earlier import would load the pip USD libraries instead of Kit's
+    from pxr import Gf, Usd, UsdGeom, Vt
+
+    dst = Path.home() / ".cache/tacex/newton" / f"{name}.usda"
     dst.parent.mkdir(parents=True, exist_ok=True)
     stage = Usd.Stage.CreateInMemory()
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
@@ -260,7 +339,9 @@ def gel_tet_mesh_usd(size=None, cell_mm=None, tag="gelpad") -> Path:
 RIGID_PAD_THICKNESS = 0.004
 
 E, NU = args_cli.pad_youngs_modulus, TUNE.poissons_ratio
-SOFT_KE = TUNE.soft_ke if TUNE.soft_ke is not None else (0.0 if args_cli.coupler == "admm" else 1.0e4)
+# with ADMM the coupler handles rigid <-> soft contact; a soft cube touches the gels only through soft self-contact
+NO_PENALTY_CONTACT = args_cli.coupler == "admm" and not args_cli.soft_cube
+SOFT_KE = TUNE.soft_ke if TUNE.soft_ke is not None else (0.0 if NO_PENALTY_CONTACT else 1.0e4)
 
 
 def soft_pad_cfg(name: str, usd_path: str) -> DeformableObjectCfg:
@@ -435,11 +516,9 @@ def add_gel_attachments(builder):
         env_path, side = match.groups()
         body = next(i for i, l in enumerate(builder.body_label) if l == f"{env_path}/Robot/gsmini_gelpad_{side}")
         rest = np.array(builder.particle_q[start:end], dtype=np.float64)
-        local = (
-            rest
-            - np.array([rest[:, 0].mean(), rest[:, 1].mean(), rest[:, 2].min()])
-            + np.array([*GEL_CENTER_OFFSET, 0.0])
-        )
+        origin = (rest.min(axis=0) + rest.max(axis=0)) / 2  # not the node mean: the mesh can be unstructured
+        origin[2] = rest[:, 2].min()
+        local = rest - origin + np.array([*GEL_CENTER_OFFSET, 0.0])
         back = np.nonzero(local[:, 2] < 1e-4)[0]
         for i in back:
             SolverCoupledADMM.add_body_particle_attachment(
@@ -452,8 +531,30 @@ CUBE_PARTICLES: list = []
 GRAVITY = None  # wp.array([g]) read inside the (graph captured) step; switched on in `_apply_action`
 
 
+def register_gel_gravity_counter():
+    """Cancel gravity on all VBD particles (gels must not sag: VBD is under-converged, ~13 N false load per pad).
+
+    Like the UIPC objects with gravity off: external force -m*g. The soft cube re-adds its weight in
+    `register_cube_gravity`, rigid bodies keep the model gravity (robot links use gravcomp).
+    """
+    import warp as wp
+    from isaaclab_newton.physics import NewtonManager
+
+    @wp.kernel
+    def cancel(particle_f: wp.array(dtype=wp.vec3), particle_mass: wp.array(dtype=float)):
+        i = wp.tid()
+        particle_f[i] = particle_f[i] + wp.vec3(0.0, 0.0, 9.81 * particle_mass[i])
+
+    model = NewtonManager.get_model()
+    NewtonManager.register_state_force_callback(
+        lambda state: wp.launch(
+            cancel, dim=model.particle_count, inputs=[state.particle_f, model.particle_mass], device=model.device
+        )
+    )
+
+
 def register_cube_gravity():
-    """Weight of the soft cube as external particle force (model gravity is 0, see `_apply_action`)."""
+    """Weight of the soft cube: re-adds -m*g on its particles, which `register_gel_gravity_counter` cancelled."""
     import warp as wp
     from isaaclab_newton.physics import NewtonManager
 
@@ -621,7 +722,7 @@ def _object_wrench_harvest(solver, m, state_in, state_out, contacts, dt, buf):
             state_out.body_qd,
             state_in.body_f,
             int(state_in.body_f is not None),
-            wp.vec3(0.0, 0.0, 0.0),  # model gravity is off
+            wp.vec3(0.0, 0.0, -9.81),
             float(dt),
             state_out.body_q,
             m.body_com,
@@ -718,7 +819,7 @@ def make_coupler_cfg():
                 rigid_compliant_alm=True if CUBE_IN_VBD else (TUNE.rigid_alm if args_cli.coupler == "admm" else None),
             ),
             all_particles=True,
-            bodies=[r"/World/envs/env_[^/]+/cube"] if CUBE_IN_VBD else [],
+            bodies=[r"/World/envs/env_[^/]+/cube.*"] if CUBE_IN_VBD else [],
             include_static_shapes=ONE_WAY,
         ),
     ]
@@ -795,14 +896,14 @@ class SoftPickUpEnvCfg(DirectRLEnvCfg):
         dt=1 / TUNE.physics_hz,
         default_visualizer_cfg=KitVisualizerCfg(eye=(1.05, 0.0, 0.12), lookat=(0.5, 0.0, 0.09)),
         render_interval=RENDER_EVERY,
-        gravity=(0.0, 0.0, 0.0),  # Newton ignores disable_gravity on the robot bodies, see the memory notes
+        gravity=(0.0, 0.0, -9.81),  # robot links are compensated with gravcomp, gels with a counter force
         physics=NewtonCfg(
             solver_cfg=make_coupler_cfg(),
             soft_contact_cfg=NewtonSoftContactCfg(
                 soft_contact_ke=SOFT_KE,
                 soft_contact_kd=TUNE.soft_kd
                 if TUNE.soft_kd is not None
-                else (0.0 if args_cli.coupler == "admm" else 1.0e-3),
+                else (0.0 if NO_PENALTY_CONTACT else 1.0e-3),
                 soft_contact_mu=args_cli.friction,
             ),
             num_substeps=TUNE.substeps,
@@ -812,9 +913,14 @@ class SoftPickUpEnvCfg(DirectRLEnvCfg):
 
     cube = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/cube",
-        init_state=RigidObjectCfg.InitialStateCfg(pos=(0.5, 0.0, OBJ_HEIGHT / 2 + TUNE.air_height)),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=(*OBJ_POS, OBJ_HEIGHT / 2 + TUNE.air_height), rot=OBJ_ROT),
         spawn=(
             sim_utils.UsdFileCfg(
+                usd_path=str(SHAPES_DIR / f"{args_cli.shape}.usd"),
+                **{k: v for k, v in OBJECT_KW.items() if k != "visual_material"},
+            )
+            if args_cli.shape
+            else sim_utils.UsdFileCfg(
                 usd_path=f"{ISAACLAB_NUCLEUS_DIR}/Factory/factory_peg_8mm.usd",
                 **{k: v for k, v in OBJECT_KW.items() if k != "visual_material"},
             )
@@ -837,22 +943,50 @@ class SoftPickUpEnv(DirectRLEnv):
     cfg: SoftPickUpEnvCfg
 
     def __init__(self, cfg: SoftPickUpEnvCfg, **kwargs):
-        gel_usd = str(gel_tet_mesh_usd())
-        cfg.robot.newton_gelpad_checkbox = False  # rigid gelpad meshes hidden with --viz newton_gl
+        gel_usd = str(uipc_tet_mesh_usd() if args_cli.gel_mesh == "uipc" else gel_tet_mesh_usd())
+        # "Show Gelpads" of --viz newton_gl. A soft cube is hidden together with the soft pads, so then they start shown
+        cfg.robot.newton_gelpad_checkbox = args_cli.soft_cube
         cfg.scene.robot = cfg.robot
+        if args_cli.press:
+            for i, path in enumerate(SHAPES):
+                setattr(
+                    cfg.scene,
+                    f"cube_{i:02d}",
+                    RigidObjectCfg(
+                        prim_path="{ENV_REGEX_NS}/" + f"cube_{i:02d}",
+                        init_state=RigidObjectCfg.InitialStateCfg(pos=(0.2, -0.33 + 0.03 * i, 0.02)),
+                        spawn=sim_utils.UsdFileCfg(
+                            usd_path=str(path), rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True)
+                        ),
+                    ),
+                )
         if args_cli.soft_cube:
             cfg.scene.softcube = soft_cube_cfg(
                 str(gel_tet_mesh_usd(size=(args_cli.cube_size,) * 3, cell_mm=TUNE.cube_cell_mm, tag="cube"))
             )
-        else:
+        elif not args_cli.press:
             cfg.scene.cube = cfg.cube
         cfg.scene.pad_left = soft_pad_cfg("pad_left", gel_usd)
         cfg.scene.pad_right = soft_pad_cfg("pad_right", gel_usd)
+        # Newton ignores `disable_gravity` on the robot links: compensate their weight in MuJoCo instead
+        from isaaclab_newton.sim.schemas import MujocoRigidBodyPropertiesCfg
+
+        rp = cfg.robot.spawn.rigid_props
+        mj_rp = MujocoRigidBodyPropertiesCfg()
+        for fld in dataclasses.fields(rp):
+            if hasattr(mj_rp, fld.name):
+                setattr(mj_rp, fld.name, getattr(rp, fld.name))
+        mj_rp.gravcomp = 1.0
+        cfg.robot.spawn.rigid_props = mj_rp
         super().__init__(cfg, **kwargs)
         self.robot = self.scene["robot"]
-        self.cube = (
-            SoftCubeView(self.scene["softcube"], self.scene.env_origins) if args_cli.soft_cube else self.scene["cube"]
-        )
+        if args_cli.press:
+            self.indenters = [self.scene[f"cube_{i:02d}"] for i in range(len(SHAPES))]
+            self.cube = self.indenters[0]
+        elif args_cli.soft_cube:
+            self.cube = SoftCubeView(self.scene["softcube"], self.scene.env_origins)
+        else:
+            self.cube = self.scene["cube"]
         self.pads = {"left": self.scene["pad_left"], "right": self.scene["pad_right"]}
         self.pad_body_ids = {s: self.robot.find_bodies(f"gsmini_gelpad_{s}")[0][0] for s in self.pads}
         self.finger_ids = self.robot.find_joints("panda_finger.*")[0]
@@ -889,6 +1023,27 @@ class SoftPickUpEnv(DirectRLEnv):
             for side in ("left", "right"):
                 mesh = stage.GetPrimAtPath(f"{env_prim.GetPath()}/Robot/gsmini_gelpad_{side}/mesh")
                 UsdPhysics.CollisionAPI(mesh).GetCollisionEnabledAttr().Set(False)
+        self.tactile = {}
+        if args_cli.tactile:
+            self._add_tactile_sensors()
+
+    def _add_tactile_sensors(self):
+        from tacex import GelSightSensor
+
+        from tacex_assets.sensors.gelsight_mini import GELSIGHT_MINI_TAXIM_CFG
+
+        for side in ("left", "right"):
+            camera = GELSIGHT_MINI_TAXIM_CFG.sensor_camera_cfg.replace(
+                resolution=(320, 240), clipping_range_m=(0.020, 0.034), raycast_surface="soft_gelpad"
+            )
+            cfg = GELSIGHT_MINI_TAXIM_CFG.replace(
+                prim_path="/World/envs/env_.*/Robot/gelsight_mini_case_" + side,
+                sensor_camera_cfg=camera,
+                data_types=["tactile_rgb"],
+                debug_vis=True,
+                update_period=0.0,
+            )
+            self.tactile[side] = self.scene.sensors[f"gsmini_{side}"] = GelSightSensor(cfg)
 
     # MARK: gelpad pinning
 
@@ -901,7 +1056,9 @@ class SoftPickUpEnv(DirectRLEnv):
         self.targets = {}
         for s, pad in self.pads.items():
             rest_w = pad.data.default_nodal_state_w.torch[..., :3].clone()
-            origin = torch.cat([rest_w[..., :2].mean(dim=1), rest_w[..., 2].min(dim=1).values[:, None]], dim=1)[:, None]
+            low, high = rest_w.amin(dim=1), rest_w.amax(dim=1)
+            # center of the bounding box, not the node mean: the mesh can be unstructured
+            origin = torch.cat([(low[:, :2] + high[:, :2]) / 2, low[:, 2:]], dim=1)[:, None]
             self.pad_local[s] = rest_w - origin + offset
             self.pad_back[s] = self.pad_local[s][..., 2] < 1e-4
             self.targets[s] = pad.data.nodal_kinematic_target.torch.clone()
@@ -995,6 +1152,9 @@ class SoftPickUpEnv(DirectRLEnv):
                 args_cli.cube_size / 2 + 0.0003 - args_cli.indentation,
             )
         goal = cube_pos.clone()
+        goal[:, :2] += torch.tensor(OBJ_CENTER, device=self.device)
+        if args_cli.press:  # hold still, the pads far from the ground and the parked shapes
+            self.phase_name, z, finger = "press", 0.2, 0.04
         if self.target_xy is not None:
             goal[:, :2] = self.target_xy
         goal[:, 2] = z
@@ -1013,11 +1173,11 @@ class SoftPickUpEnv(DirectRLEnv):
         if self.regrasp_request:  # restart the pick sequence above wherever the cube is now
             self.regrasp_request = False
             self.manual_finger = None
-            self.target_xy = self.cube_position()[:2]
+            self.target_xy = self.cube_position()[:2] + torch.tensor(OBJ_CENTER, device=self.device)
             self.t0 = self.step_count
         # after a regrasp request the dropped object still moves: follow it until the arm descends
         if self.target_xy is not None and (self.step_count - self.t0) * self.physics_dt < 1.0:
-            self.target_xy = self.cube_position()[:2]
+            self.target_xy = self.cube_position()[:2] + torch.tensor(OBJ_CENTER, device=self.device)
         ee_pos, finger = self._targets()
         if self.manual_finger is not None:
             finger = self.manual_finger
@@ -1029,13 +1189,6 @@ class SoftPickUpEnv(DirectRLEnv):
         )
 
     def _apply_action(self):
-        if self.step_count == 0 and not args_cli.soft_cube:
-            # weight of the cube: gravity is off in the sim (Newton ignores disable_gravity of the arm links)
-            weight = torch.tensor(
-                [[[0.0, 0.0, -9.81 * args_cli.cube_mass]]],
-                device=self.device,
-            ).expand(self.num_envs, 1, 3)
-            self.cube.permanent_wrench_composer.set_forces_and_torques_index(forces=weight.contiguous(), is_global=True)
         if args_cli.soft_cube and GRAVITY is not None and self.step_count == TUNE.gravity_on_step:
             GRAVITY.fill_(9.81 * TUNE.gravity_scale)
         if self.step_count == 0:
@@ -1044,8 +1197,33 @@ class SoftPickUpEnv(DirectRLEnv):
             for s, pad in self.pads.items():
                 self.targets[s][..., :3] = self.pad_targets(s, dt=self.physics_dt)
                 pad.write_nodal_kinematic_target_to_sim_index(self.targets[s])
+        if args_cli.press:
+            self.press_shapes()
         self.apply_grip_feedback()
         self.step_count += 1
+
+    def press_shapes(self):
+        """Moves one shape after the other into the +y gelpad, turning it while it is pressed in (--press)."""
+        press, phase = divmod(self.step_count - PRESS_STEPS, PRESS_STEPS)
+        if press < 0:  # the pads settle, their rest depth is captured
+            return
+        if phase == 0 and press > 0:  # park the previous shape again
+            last = self.indenters[(press - 1) % len(SHAPES)]
+            last.write_root_pose_to_sim_index(root_pose=last.data.default_root_pose.torch.clone())
+        ids = [self.pad_body_ids[s] for s in ("left", "right")]
+        side = int(self.robot.data.body_link_pos_w.torch[0, ids, 1].argmax())
+        pose = self.robot.data.body_link_pose_w.torch[:, ids[side]]
+        quat = pose[:, 3:]
+        axis = torch.tensor([0.0, 0.0, 1.0], device=self.device).expand(self.num_envs, 3)
+        depth = PRESS_DEPTH * np.sin(np.pi * phase / PRESS_STEPS) ** 0.5
+        pos = pose[:, :3] + math_utils.quat_apply(quat, axis) * float(RIGID_PAD_THICKNESS - depth)
+        # +z of the shape points into the pad
+        flip = math_utils.quat_mul(quat, torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=self.device).expand_as(quat))
+        yaw = torch.full((self.num_envs,), 0.5 * np.pi * phase / PRESS_STEPS, device=self.device)
+        rot = math_utils.quat_mul(flip, math_utils.quat_from_angle_axis(yaw, axis))
+        if phase == 0:
+            print(f"[INFO] pressing {SHAPES[press % len(SHAPES)].stem}")
+        self.indenters[press % len(SHAPES)].write_root_pose_to_sim_index(root_pose=torch.cat([pos, rot], dim=1))
 
     def apply_grip_feedback(self):
         """Reaction of the cube on the gelpad links: the estimated normal force pushes each link away from the cube."""
@@ -1150,7 +1328,12 @@ class SoftPickUpEnv(DirectRLEnv):
 
     def _reset_idx(self, env_ids):
         super()._reset_idx(env_ids)
-        if not args_cli.soft_cube:
+        if args_cli.press:
+            for shape in self.indenters:
+                shape.write_root_pose_to_sim_index(
+                    root_pose=shape.data.default_root_pose.torch[env_ids].clone(), env_ids=env_ids
+                )
+        elif not args_cli.soft_cube:
             pose = self.cube.data.default_root_pose.torch[env_ids].clone()
             pose[:, :3] += self.scene.env_origins[env_ids]
             self.cube.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
@@ -1247,15 +1430,16 @@ def main():
     if args_cli.pinning == "admm":
         assert args_cli.coupler == "admm", "ADMM attachments need --coupler admm"
     if args_cli.soft_cube:
-        print("[WARN] --soft_cube is experimental: the cube is not lifted yet")
+        print("[WARN] --soft_cube is experimental")
     install_attachment_hook()
-    if CUBE_IN_VBD:
+    if CUBE_IN_VBD and not args_cli.press:
         install_grip_estimator()
         install_dst_body_force_hook()  # also switches the rigid gelpad colliders off
     cfg = SoftPickUpEnvCfg()
     global ROBOT_USD
     ROBOT_USD = cfg.robot.spawn.usd_path
     env = SoftPickUpEnv(cfg)
+    register_gel_gravity_counter()
     if args_cli.soft_cube and TUNE.cube_gravity:
         register_cube_gravity()
     env.reset()
@@ -1264,6 +1448,10 @@ def main():
 
     z0 = env.cube.data.root_link_pos_w.torch[0, 2].item()
     controls_ready = False
+    for sensor in env.tactile.values():  # show the images in the "Tactile" section of the viewer
+        sensor._prim_view.prims[0].GetAttribute("debug_tactile_rgb").Set(True)
+    # --press: the arm has to be at rest first
+    rest_step = PRESS_STEPS - 1 if args_cli.press else 30 * RENDER_EVERY
     while simulation_app.is_running():
         if env.sim.consume_reset_request():  # DirectRLEnv only handles this in `step`, which is not used here
             env.restart()
@@ -1282,7 +1470,21 @@ def main():
         env.sim.step(render=env.step_count % RENDER_EVERY == 0)
         env.scene.update(dt=env.physics_dt)
 
-        if env.step_count % (30 * RENDER_EVERY) == 0:
+        log = env.step_count % (30 * RENDER_EVERY) == 0
+        for side, sensor in env.tactile.items():
+            if env.step_count == rest_step:  # the pads do not touch anything yet
+                sensor.camera.capture_rest_depth()
+            if env.step_count >= rest_step and env.step_count % RENDER_EVERY == 0:
+                sensor.update(env.physics_dt, force_recompute=True)
+            if log:
+                depth = sensor.camera.data.output["depth"].torch[0, ..., 0] * 1000
+                seen = depth[depth < depth.max() - 0.01]
+                print(
+                    f"[TACTILE] step {env.step_count:4d} [{env.phase_name}] {side}: depth of the pad surface [mm]"
+                    f" min={depth.min():.3f} median={seen.median() if len(seen) else depth.max():.3f}"
+                    f" center={depth[120, 160]:.3f} seen px={(depth < 33.9).float().mean():.3f}"
+                )
+        if log and not args_cli.press:
             cube_pos = env.cube.data.root_link_pos_w.torch[0]
             if CUBE_IN_VBD:  # the Isaac Lab cube view is stale when the VBD entry owns the cube: read the Newton state
                 from isaaclab_newton.physics import NewtonManager as NM

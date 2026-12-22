@@ -9,8 +9,8 @@ How it works:
       material (combined by PhysX).
 
 Usage (single env only, the attachments are authored for env_0):
-    python scripts/demos/pick_up/pick_up_soft_physx.py --viz kit          # watch it; sim mesh shown via --debug_vis
-    python scripts/demos/pick_up/pick_up_soft_physx.py --viz none --max_steps 700
+    uv run scripts/demos/pick_up/pick_up_soft_physx.py --viz kit          # watch it; sim mesh shown via --debug_vis
+    uv run scripts/demos/pick_up/pick_up_soft_physx.py --viz none --max_steps 700
 """
 
 from __future__ import annotations
@@ -27,10 +27,15 @@ parser.add_argument("--cube_friction", type=float, default=1.0, help="Friction c
 parser.add_argument("--pad_friction", type=float, default=1.0, help="Friction coefficient of the soft gelpads.")
 parser.add_argument("--pad_youngs_modulus", type=float, default=1.5e5, help="Young's modulus of the gel [Pa].")
 parser.add_argument(
-    "--debug_vis", default=True, action=argparse.BooleanOptionalAction, help="Show the simulation mesh of the soft pads."
+    "--debug_vis",
+    default=True,
+    action=argparse.BooleanOptionalAction,
+    help="Show the simulation mesh of the soft pads.",
 )
 parser.add_argument(
-    "--attach_collision_filtering", default=True, action=argparse.BooleanOptionalAction,
+    "--attach_collision_filtering",
+    default=True,
+    action=argparse.BooleanOptionalAction,
     help="Auto collision filtering between the pad and the plate it is attached to.",
 )
 parser.add_argument("--ccd", default=False, action=argparse.BooleanOptionalAction, help="Enable CCD.")
@@ -104,15 +109,23 @@ def forward_kinematics(stage, robot_path: str, joint_pos: dict[str, float]) -> d
             if b0 is None or b0 not in poses or b1 is None:
                 continue
             pending.remove((prim, j, b0, b1))
-            t0 = Gf.Matrix4d().SetTransform(Gf.Rotation(Gf.Quatd(j.GetLocalRot0Attr().Get())), Gf.Vec3d(j.GetLocalPos0Attr().Get()))
-            t1 = Gf.Matrix4d().SetTransform(Gf.Rotation(Gf.Quatd(j.GetLocalRot1Attr().Get())), Gf.Vec3d(j.GetLocalPos1Attr().Get()))
+            t0 = Gf.Matrix4d().SetTransform(
+                Gf.Rotation(Gf.Quatd(j.GetLocalRot0Attr().Get())), Gf.Vec3d(j.GetLocalPos0Attr().Get())
+            )
+            t1 = Gf.Matrix4d().SetTransform(
+                Gf.Rotation(Gf.Quatd(j.GetLocalRot1Attr().Get())), Gf.Vec3d(j.GetLocalPos1Attr().Get())
+            )
             q = joint_pos.get(prim.GetName(), 0.0)
             jm = Gf.Matrix4d(1.0)
             if prim.IsA(UsdPhysics.RevoluteJoint):
-                axis = {"X": Gf.Vec3d.XAxis(), "Y": Gf.Vec3d.YAxis(), "Z": Gf.Vec3d.ZAxis()}[UsdPhysics.RevoluteJoint(prim).GetAxisAttr().Get()]
+                axis = {"X": Gf.Vec3d.XAxis(), "Y": Gf.Vec3d.YAxis(), "Z": Gf.Vec3d.ZAxis()}[
+                    UsdPhysics.RevoluteJoint(prim).GetAxisAttr().Get()
+                ]
                 jm = Gf.Matrix4d().SetRotate(Gf.Rotation(axis, float(np.degrees(q))))
             elif prim.IsA(UsdPhysics.PrismaticJoint):
-                axis = {"X": Gf.Vec3d.XAxis(), "Y": Gf.Vec3d.YAxis(), "Z": Gf.Vec3d.ZAxis()}[UsdPhysics.PrismaticJoint(prim).GetAxisAttr().Get()]
+                axis = {"X": Gf.Vec3d.XAxis(), "Y": Gf.Vec3d.YAxis(), "Z": Gf.Vec3d.ZAxis()}[
+                    UsdPhysics.PrismaticJoint(prim).GetAxisAttr().Get()
+                ]
                 jm = Gf.Matrix4d().SetTranslate(axis * q)
             poses[b1] = t1.GetInverse() * jm * t0 * poses[b0]
     return poses
@@ -147,7 +160,9 @@ class SoftPickUpSceneCfg(InteractiveSceneCfg):
     clone_cfg = CloneCfg(clone_template="/World/env_{}")
 
     ground = AssetBaseCfg(prim_path="/World/defaultGroundPlane", spawn=sim_utils.GroundPlaneCfg())
-    light = AssetBaseCfg(prim_path="/World/light", spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=2000))
+    light = AssetBaseCfg(
+        prim_path="/World/light", spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=2000)
+    )
 
 
 @configclass
@@ -204,7 +219,9 @@ class SoftPickUpEnv(DirectRLEnv):
         self.ee_quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=self.device)
         self.phase_name = "approach"
         self.step_count = 0
-        self.pad_local = {s: torch.as_tensor(v, device=self.device, dtype=torch.float32)[None] for s, v in self._pad_local_np.items()}
+        self.pad_local = {
+            s: torch.as_tensor(v, device=self.device, dtype=torch.float32)[None] for s, v in self._pad_local_np.items()
+        }
 
     def _setup_scene(self):
         """Places the soft pads at the rigid gelpads and attaches them (USD authoring, before physics starts)."""
@@ -224,7 +241,10 @@ class SoftPickUpEnv(DirectRLEnv):
                     if re.fullmatch(pat, prim.GetName()):
                         joint_pos[prim.GetName()] = v
         fk = forward_kinematics(stage, "/World/env_0/Robot", joint_pos)
-        usd_poses = {path: UsdGeom.Xformable(stage.GetPrimAtPath(path)).ComputeLocalToWorldTransform(Usd.TimeCode.Default()) for path in fk}
+        usd_poses = {
+            path: UsdGeom.Xformable(stage.GetPrimAtPath(path)).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+            for path in fk
+        }
         # PhysX computes the attachments from the USD poses, so author the arm in its initial joint configuration
         # (the pad then overlaps the plate at parse time and no teleporting is needed after the reset)
         for path, world_tf in fk.items():
@@ -237,8 +257,14 @@ class SoftPickUpEnv(DirectRLEnv):
             link = stage.GetPrimAtPath(f"/World/env_0/Robot/gsmini_gelpad_{side}")
             pad = stage.GetPrimAtPath(f"/World/env_0/pad_{side}")
             if not (link and pad):
-                found = [str(x.GetPath()) for x in stage.Traverse() if "env_0" in str(x.GetPath()) and str(x.GetPath()).count("/") <= 4]
-                raise RuntimeError(f"missing prims for {side} pad (link={bool(link)}, pad={bool(pad)}); env_0 prims: {found}")
+                found = [
+                    str(x.GetPath())
+                    for x in stage.Traverse()
+                    if "env_0" in str(x.GetPath()) and str(x.GetPath()).count("/") <= 4
+                ]
+                raise RuntimeError(
+                    f"missing prims for {side} pad (link={bool(link)}, pad={bool(pad)}); env_0 prims: {found}"
+                )
             usd_tf = usd_poses[str(link.GetPath())]
             link_tf = fk[str(link.GetPath())]  # gelpad pose at the initial joint positions
             offset = Gf.Matrix4d().SetTranslate(Gf.Vec3d(*PAD_CENTER_LOCAL))
@@ -247,9 +273,15 @@ class SoftPickUpEnv(DirectRLEnv):
             plate = stage.GetPrimAtPath(f"/World/env_0/Robot/gelsight_mini_case_{side}/plate")
             plate_pts = np.array(UsdGeom.Mesh(plate.GetChild("mesh")).GetPointsAttr().Get())
             plate_tf = UsdGeom.Xformable(plate.GetChild("mesh")).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-            front = max((link_tf.GetInverse().Transform(plate_tf.Transform(Gf.Vec3d(*map(float, pt))))[2] for pt in plate_pts))
-            print(f"[INFO] {side}: USD gelpad link pos {[round(v, 4) for v in usd_tf.ExtractTranslation()]}, FK for init joints {[round(v, 4) for v in link_tf.ExtractTranslation()]}, FK quat {link_tf.ExtractRotationQuat()}")
-            print(f"[INFO] {side}: plate front in gelpad frame z={front * 1000:.2f} mm (PLATE_FRONT_Z={PLATE_FRONT_Z * 1000:.2f})")
+            front = max(
+                (link_tf.GetInverse().Transform(plate_tf.Transform(Gf.Vec3d(*map(float, pt))))[2] for pt in plate_pts)
+            )
+            print(
+                f"[INFO] {side}: USD gelpad link pos {[round(v, 4) for v in usd_tf.ExtractTranslation()]}, FK for init joints {[round(v, 4) for v in link_tf.ExtractTranslation()]}, FK quat {link_tf.ExtractRotationQuat()}"
+            )
+            print(
+                f"[INFO] {side}: plate front in gelpad frame z={front * 1000:.2f} mm (PLATE_FRONT_Z={PLATE_FRONT_Z * 1000:.2f})"
+            )
             # the case collider overlaps the back of the gel (and the soft pad); only the plate is kept as hard stop
             case_mesh = stage.GetPrimAtPath(f"/World/env_0/Robot/gelsight_mini_case_{side}/case/mesh")
             UsdPhysics.CollisionAPI(case_mesh).GetCollisionEnabledAttr().Set(False)
@@ -267,7 +299,9 @@ class SoftPickUpEnv(DirectRLEnv):
                 stage, pad.GetPath().AppendChild("attachment"), pad.GetPath(), plate.GetPath()
             )
             att = stage.GetPrimAtPath(pad.GetPath().AppendChild("attachment"))
-            att.GetAttribute("physxAutoDeformableAttachment:enableCollisionFiltering").Set(args_cli.attach_collision_filtering)
+            att.GetAttribute("physxAutoDeformableAttachment:enableCollisionFiltering").Set(
+                args_cli.attach_collision_filtering
+            )
             print(f"[INFO] {side} pad attachment created: {ok}, {len(self._pad_local_np[side])} nodes")
 
     # MARK: scripted pick up
@@ -284,7 +318,11 @@ class SoftPickUpEnv(DirectRLEnv):
         elif t < t_descend + 60:
             self.phase_name, z, finger = "descend", z_grasp, 0.04
         elif t < t_lift:
-            self.phase_name, z, finger = "close", z_grasp, 0.04 * max(0.0, 1.0 - (t - t_descend - 60) / (t_close - t_descend - 60))
+            self.phase_name, z, finger = (
+                "close",
+                z_grasp,
+                0.04 * max(0.0, 1.0 - (t - t_descend - 60) / (t_close - t_descend - 60)),
+            )
         else:
             self.phase_name = "lift"
             z, finger = z_grasp + min(0.15, 0.15 * (t - t_lift) / 150), 0.0
@@ -317,7 +355,9 @@ class SoftPickUpEnv(DirectRLEnv):
         pose = self.cube.data.default_root_pose.torch[env_ids].clone()
         pose[:, :3] += self.scene.env_origins[env_ids]
         self.cube.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
-        self.cube.write_root_velocity_to_sim_index(root_velocity=torch.zeros(len(env_ids), 6, device=self.device), env_ids=env_ids)
+        self.cube.write_root_velocity_to_sim_index(
+            root_velocity=torch.zeros(len(env_ids), 6, device=self.device), env_ids=env_ids
+        )
         joint_pos = self.robot.data.default_joint_pos.torch[env_ids].clone()
         self.robot.set_joint_position_target_index(target=joint_pos, env_ids=env_ids)
         self.robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
@@ -331,12 +371,16 @@ def main():
     env = SoftPickUpEnv(cfg)
     env.reset()
     for sd, bid in env.pad_body_ids.items():
-        print(f"[INFO] {sd}: sim gelpad link pos after reset {[round(v, 4) for v in env.robot.data.body_link_pose_w.torch[0, bid, :3].tolist()]} quat(xyzw) {[round(v, 3) for v in env.robot.data.body_link_pose_w.torch[0, bid, 3:].tolist()]}")
+        print(
+            f"[INFO] {sd}: sim gelpad link pos after reset {[round(v, 4) for v in env.robot.data.body_link_pose_w.torch[0, bid, :3].tolist()]} quat(xyzw) {[round(v, 3) for v in env.robot.data.body_link_pose_w.torch[0, bid, 3:].tolist()]}"
+        )
     for sd, bid in env.pad_body_ids.items():
         lp = env.robot.data.body_link_pose_w.torch[0, bid]
         nodes = env.pads[sd].data.nodal_pos_w.torch[0, :, :3] - lp[:3]
         local = math_utils.quat_apply_inverse(lp[3:].expand(nodes.shape[0], -1), nodes)
-        print(f"[INFO] {sd} pad nodes in gelpad frame [mm]: min {[round(v * 1000, 1) for v in local.min(0).values.tolist()]} max {[round(v * 1000, 1) for v in local.max(0).values.tolist()]}")
+        print(
+            f"[INFO] {sd} pad nodes in gelpad frame [mm]: min {[round(v * 1000, 1) for v in local.min(0).values.tolist()]} max {[round(v * 1000, 1) for v in local.max(0).values.tolist()]}"
+        )
     print("[INFO]: Setup complete...")
 
     z0 = env.cube.data.root_link_pos_w.torch[0, 2].item()
@@ -349,9 +393,7 @@ def main():
 
         if env.step_count % 30 == 0:
             cube_pos = env.cube.data.root_link_pos_w.torch[0]
-            gap = {
-                s: (p.data.nodal_pos_w.torch[0, :, :3].mean(0)[1] - cube_pos[1]).item() for s, p in env.pads.items()
-            }
+            gap = {s: (p.data.nodal_pos_w.torch[0, :, :3].mean(0)[1] - cube_pos[1]).item() for s, p in env.pads.items()}
             print(
                 f"step {env.step_count:4d} [{env.phase_name:8s}] cube z={cube_pos[2].item():.4f} (lifted "
                 f"{cube_pos[2].item() - z0:+.4f} m) pad-center y offset to cube: L={gap['left']:+.4f} R={gap['right']:+.4f}"
@@ -361,7 +403,9 @@ def main():
                 lp = env.robot.data.body_link_pose_w.torch[0, bid]
                 nodes = env.pads[sd].data.nodal_pos_w.torch[0, :, :3] - lp[:3]
                 local = math_utils.quat_apply_inverse(lp[3:].expand(nodes.shape[0], -1), nodes)
-                print(f"  t={env.step_count} {sd} pad in link frame [mm]: min {[round(v * 1000, 1) for v in local.min(0).values.tolist()]} max {[round(v * 1000, 1) for v in local.max(0).values.tolist()]}")
+                print(
+                    f"  t={env.step_count} {sd} pad in link frame [mm]: min {[round(v * 1000, 1) for v in local.min(0).values.tolist()]} max {[round(v * 1000, 1) for v in local.max(0).values.tolist()]}"
+                )
         if env.step_count % 150 == 0:
             # soft pad thickness along the grasp axis (y) and distance of its front face to the cube face
             cube_y = env.cube.data.root_link_pos_w.torch[0, 1].item()
@@ -370,7 +414,9 @@ def main():
                 front = (y.max() if sign < 0 else y.min()).item()
                 back = (y.min() if sign < 0 else y.max()).item()
                 gap = (cube_y + sign * args_cli.cube_size / 2 - front) * -sign
-                print(f"  {sd} pad: thickness {abs(front - back) * 1000:.2f} mm (rest {PAD_THICKNESS * 1000:.2f}), front face to cube face {gap * 1000:+.2f} mm")
+                print(
+                    f"  {sd} pad: thickness {abs(front - back) * 1000:.2f} mm (rest {PAD_THICKNESS * 1000:.2f}), front face to cube face {gap * 1000:+.2f} mm"
+                )
         if args_cli.max_steps and env.step_count >= args_cli.max_steps:
             break
     env.close()
