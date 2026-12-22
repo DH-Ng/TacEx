@@ -23,6 +23,12 @@ Surface = Literal["object", "soft_gelpad"]
 
 logger = logging.getLogger(__name__)
 
+# cosine of the largest angle between the camera axis and the normal of a face which the surface "soft_gelpad" sees:
+# leaves out the sides and the back of a gelpad, keeps a dome and the walls of an indentation up to 78 degrees
+_MIN_FACING = 0.2
+# largest share of pixels which may differ from casting against all faces, e.g. rays which leave a pad through its side
+_MAX_DIFFERING_PIXELS = 1.0e-3
+
 
 # tessellation of the primitive shapes from their scale, along the z axis like the shapes of Newton
 _PRIMITIVES = {
@@ -153,6 +159,16 @@ def _raycast(
     depth[env, row, col, 0] = closest
 
 
+def _sensing_faces(points: np.ndarray, triangles: np.ndarray, forward: np.ndarray) -> np.ndarray:
+    """Mask of the gelpad triangles whose outward normal points away from the camera, which looks along ``forward``.
+
+    These are the faces which the surface "soft_gelpad" sees from behind, also on a domed gelpad.
+    """
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    normals = np.cross(b - a, c - a)
+    return normals @ forward > _MIN_FACING * np.linalg.norm(normals, axis=1)
+
+
 @wp.kernel
 def _subtract_rest(rest: wp.array4d(dtype=wp.float32), far: float, depth: wp.array4d(dtype=wp.float32)):
     env, row, col, channel = wp.tid()
@@ -212,6 +228,8 @@ class RaycastDepth:
         self._soft_particles: wp.array | None = None
         # keeps the meshes created here alive
         self._meshes: list = []
+        # whether the next render shall reduce the gelpads to their sensing faces, see _keep_sensing_faces
+        self._select_faces = False
 
         body_world = model.body_world.numpy() if model.body_count else np.zeros(0, int)
         worlds = [int(body_world[body]) for body in camera_bodies]
@@ -221,6 +239,7 @@ class RaycastDepth:
         # like the RTX camera, "object" sees both sides of a surface, e.g. the inside of an object cut by the near plane
         if surface == "soft_gelpad":
             self._add_deformables(entries, worlds, -1.0, None, None)
+            self._select_faces = self._soft is not None
         else:
             self._add_deformables(entries, worlds, 0.0, ignore_expr, deformables)
 
@@ -320,8 +339,11 @@ class RaycastDepth:
         if not particles:
             return
         self._soft_particles = wp.array(np.concatenate(particles), dtype=wp.int32, device=self.device)
+        # triangles as indices into the points of the mesh, and the env of each
+        self._soft_triangles = np.concatenate(indices).reshape(-1, 3)
+        self._soft_groups = np.concatenate(groups)
         self._soft = self._mesh(
-            model.particle_q.numpy()[self._soft_particles.numpy()], np.concatenate(indices), np.concatenate(groups)
+            model.particle_q.numpy()[self._soft_particles.numpy()], self._soft_triangles, self._soft_groups
         )
         for env in np.unique(np.concatenate(groups)):
             bounds = (0.0, 0.0, 0.0, -1.0)
@@ -340,6 +362,20 @@ class RaycastDepth:
         if self._soft is not None:
             wp.copy(self._soft.points, wp.indexedarray(state.particle_q, [self._soft_particles]))
             self._soft.refit()
+        self._cast(state)
+        if self._select_faces:
+            self._keep_sensing_faces(state)
+        if self._rest is not None:
+            wp.launch(
+                _subtract_rest,
+                self.depth.shape,
+                inputs=[self._rest, self.far],
+                outputs=[self.depth],
+                device=self.device,
+            )
+        return self.depth
+
+    def _cast(self, state: newton.State):
         wp.launch(
             _cull,
             dim=self.num_envs,
@@ -356,15 +392,44 @@ class RaycastDepth:
             outputs=[self.depth],
             device=self.device,
         )
-        if self._rest is not None:
-            wp.launch(
-                _subtract_rest,
-                self.depth.shape,
-                inputs=[self._rest, self.far],
-                outputs=[self.depth],
-                device=self.device,
-            )
-        return self.depth
+
+    def _keep_sensing_faces(self, state: newton.State):
+        """Rebuilds the gelpad mesh from the faces which look away from the camera, so that a ray hits the sensing face
+        directly instead of passing the back face first.
+
+        Which faces these are is taken from the state of the first render which sees a gelpad (the rest pose of the
+        model need not fit the gelpads to their sensors). The depth of all faces in ``self.depth`` is the reference: if
+        the sensing faces alone give another one, all faces are kept.
+        """
+        full = self.depth.numpy().copy()
+        if not (full < self.far).any():
+            return
+        self._select_faces = False
+        body_q = state.body_q.numpy()
+        offsets = self._camera_pose.numpy()
+        points = self._soft.points.numpy()
+        keep = np.zeros(len(self._soft_triangles), bool)
+        for env, body in enumerate(self._camera_body.numpy()):
+            pose = wp.transform_multiply(wp.transform(*body_q[body]), wp.transform(*offsets[env]))
+            forward = np.array(wp.quat_rotate(wp.transform_get_rotation(pose), wp.vec3(0.0, 0.0, -1.0)))
+            own = self._soft_groups == env
+            keep[own] = _sensing_faces(points, self._soft_triangles[own], forward)
+
+        all_faces = self._soft
+        if keep.any():
+            self._set_soft_mesh(self._mesh(points, self._soft_triangles[keep], self._soft_groups[keep]))
+            self._cast(state)
+        differing = (np.abs(self.depth.numpy() - full) > 1.0e-6).mean()
+        if not keep.any() or differing > _MAX_DIFFERING_PIXELS:
+            logger.warning("Ray cast depth casts against all gelpad faces, the sensing faces alone give other depths.")
+            self._set_soft_mesh(all_faces)
+            self.depth.assign(full)
+
+    def _set_soft_mesh(self, mesh: wp.Mesh):
+        table = self._table[0].numpy()
+        table[table == self._soft.id] = mesh.id
+        self._table[0].assign(table)
+        self._soft = mesh
 
     def capture_rest_depth(self, state: newton.State):
         """Takes the current surface of the soft gelpads as the undeformed one ("soft_gelpad" only).

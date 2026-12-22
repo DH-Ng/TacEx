@@ -42,6 +42,8 @@ def gelsight_cfg(
     resolution: tuple[int, int] = (64, 48),
     randomize: bool = True,
     background_dir: str | None = None,
+    depth_source: str = "rtx",
+    debug_vis: bool = False,
 ):
     """Simulated GelSight Mini of one finger, ``side`` is "left" or "right". Call once Kit runs."""
     from tacex import GelSightLatencyCfg
@@ -55,6 +57,7 @@ def gelsight_cfg(
         resolution=tuple(resolution),
         data_types=["depth"],
         clipping_range_m=(0.024, 0.034),
+        raycast_surface="object" if depth_source == "raycast" else None,
     )
     kwargs = dict(
         prim_path="{ENV_REGEX_NS}/Robot/gelsight_mini_case_" + side,
@@ -63,7 +66,7 @@ def gelsight_cfg(
         update_period=0.0,
         marker_motion_sim_cfg=None,
         device="cuda",
-        debug_vis=False,
+        debug_vis=debug_vis,
     )
     if modality == "rgb":
         optics = GELSIGHT_MINI_TAXIM_CFG.optical_sim_cfg.replace(
@@ -141,11 +144,16 @@ class TactileCfg:
     """Half ranges of the random in-hand pose at reset: offset along the finger (mm), lateral offset in the gel
     plane (mm) and tilt in the gel plane (deg). None: those of the task."""
 
+    depth_source: str = "rtx"
+    """"rtx" (sensor cameras, needs Isaac Sim) or "raycast" (Newton physics only, runs without Kit).
+
+    "raycast" also needs ``env.render_marker=null``, else Kit is launched anyway.
+    """
     sim_sensors: bool = True
     """False: the sensors in the scene are provided by the caller, e.g. real ones."""
 
     debug_vis: bool = False
-    """Draw the estimated (blue) and true (red) keypoints."""
+    """Draw the estimated (blue) and true (red) keypoints and show the sensor outputs (Newton GL: tactile images)."""
     marker_offset: tuple[float, float, float] = (0.0, 0.15, 0.0)
     """Shift of the markers in the world [m]. Markers at the part would be seen by the sensor cameras."""
 
@@ -171,6 +179,7 @@ def _apply_tactile(cfg) -> None:
     for name, value, allowed in (
         ("sensors", tactile.sensors, tuple(labels.SENSOR_SETS)),
         ("modality", tactile.modality, ("rgb", "depth", "mask")),
+        ("depth_source", tactile.depth_source, ("rtx", "raycast")),
         ("observation_source", tactile.observation_source, ("estimator", "ground_truth")),
     ):
         if value not in allowed:
@@ -184,7 +193,10 @@ def _apply_tactile(cfg) -> None:
     for side in ("left", "right"):
         sensor = None
         if tactile.sim_sensors and side in tactile.sensor_sides:
-            sensor = gelsight_cfg(side, tactile.modality, tactile.resolution, tactile.randomize, tactile.background_dir)
+            sensor = gelsight_cfg(
+                side, tactile.modality, tactile.resolution, tactile.randomize,
+                tactile.background_dir, tactile.depth_source, tactile.debug_vis,
+            )
         if tactile.sim_sensors:
             setattr(cfg.scene, f"gsmini_{side}", sensor)
 

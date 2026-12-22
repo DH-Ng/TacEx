@@ -267,7 +267,8 @@ class Teleop:
         command = (pose_delta / scale).clamp(-1.0, 1.0)
         if self.arm.cfg.unidirectional_yaw:
             # inverse of the mapping of the action term, counterclockwise turns become holding the yaw
-            command[:, 5] = (-2.0 * command[:, 5] - 1.0).clamp(-1.0, 1.0)
+            hold = self.arm.cfg.yaw_hold_below
+            command[:, 5] = (hold - command[:, 5] * (1.0 - hold)).clamp(-1.0, 1.0)
         # Undo the smoothing of the action term, so that the target of the controller is the gizmo. Feeding back the
         # measured pose through the filter makes the arm oscillate with growing amplitude.
         ema = self.arm.cfg.ema_factor
