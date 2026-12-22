@@ -39,7 +39,8 @@ class CartesianImpedanceAction(ActionTerm):
     The target can be restricted to a box (:attr:`CartesianImpedanceActionCfg.target_bounds`) and to a tilt against
     the downward direction (:attr:`CartesianImpedanceActionCfg.max_tilt`).
 
-    With :attr:`CartesianImpedanceActionCfg.unidirectional_yaw` the yaw action only turns clockwise.
+    With :attr:`CartesianImpedanceActionCfg.unidirectional_yaw` the yaw action only turns clockwise. With
+    :attr:`CartesianImpedanceActionCfg.yaw_joint_margin` the yaw stops before the wrist joint reaches its limit.
 
     All actions are clamped to [-1, 1]. The joint PD gains of the controlled joints are set to zero.
     """
@@ -58,6 +59,10 @@ class CartesianImpedanceAction(ActionTerm):
             raise ValueError(f"stiffness_groups must use each axis index 0-5 at most once, got {cfg.stiffness_groups}.")
 
         self.tracker = CartesianImpedanceTracker(self._asset, cfg.tracker)
+        # index of the wrist joint within the controlled joints and within all joints
+        if cfg.yaw_joint_margin is not None:
+            wrist_id = self._asset.find_joints(cfg.yaw_joint_name)[0][0]
+            self._wrist_ids = (joint_ids.index(wrist_id), wrist_id)
         self._raw_actions = torch.zeros(self.num_envs, self.action_dim, device=self.device)
         self._processed_actions = torch.zeros_like(self._raw_actions)
         self._smoothed_pose_actions = torch.zeros(self.num_envs, 6, device=self.device)
@@ -103,8 +108,11 @@ class CartesianImpedanceAction(ActionTerm):
 
         if self.cfg.unidirectional_yaw:
             # map [-1, 1] -> [0, -1] as in the 2.x Factory task, on a copy so that observations and penalties are unchanged
-            yaw = -0.5 * (self._smoothed_pose_actions[:, 5] + 1.0)
+            hold = self.cfg.yaw_hold_below
+            yaw = -((self._smoothed_pose_actions[:, 5] - hold) / (1.0 - hold)).clamp(0.0, 1.0)
             self._processed_actions[:, 5] = yaw * self.cfg.rotation_scale
+        if self.cfg.yaw_joint_margin is not None:
+            self._processed_actions[:, 5] *= self._yaw_scale(self._processed_actions[:, 5])
 
         pos, quat = self.tracker.ee_pose_b
         rot_vec = self._processed_actions[:, 3:6]
@@ -132,6 +140,16 @@ class CartesianImpedanceAction(ActionTerm):
             default = [self.cfg.tracker.translational_stiffness] * 3 + [self.cfg.tracker.rotational_stiffness] * 3
             self.tracker.set_gains(scales * torch.tensor(default, device=self.device))
             self._record_stiffness()
+
+    def _yaw_scale(self, yaw: torch.Tensor) -> torch.Tensor:
+        """Factor in [0, 1] on the yaw change which fades it out towards the wrist joint limit it turns to."""
+        column, joint_id = self._wrist_ids
+        # sign of the joint motion which turns the frame by ``yaw``, about the root z axis
+        direction = yaw * self.tracker._jacobian_b()[:, 5, column]
+        position = self._asset.data.joint_pos.torch[:, joint_id]
+        limits = self._asset.data.soft_joint_pos_limits.torch[:, joint_id]
+        room = torch.where(direction > 0.0, limits[:, 1] - position, position - limits[:, 0])
+        return ((room - self.cfg.yaw_joint_margin) / self.cfg.yaw_joint_fade).clamp(0.0, 1.0)
 
     def _record_stiffness(self) -> None:
         phase = self.cfg.stiffness_phase
@@ -232,6 +250,25 @@ class CartesianImpedanceActionCfg(ActionTermCfg):
 
     The frame can then only turn clockwise, seen from above, or hold its yaw. An action of 0 turns at half speed, so
     that an untrained policy already screws in. A deployed policy needs the same mapping.
+    """
+
+    yaw_joint_margin: float | None = None
+    """If set, the yaw change is 0 while :attr:`yaw_joint_name` is closer than this to the limit it turns to [rad].
+
+    Turning back is not affected. A deployed policy needs the same limit.
+    """
+
+    yaw_joint_fade: float = 0.2
+    """Joint range before :attr:`yaw_joint_margin` over which the yaw change fades out [rad]."""
+
+    yaw_joint_name: str = "panda_joint7"
+    """Joint which mainly turns the controlled frame about the root z axis with the gripper pointing down."""
+
+    yaw_hold_below: float = -1.0
+    """With :attr:`unidirectional_yaw`, yaw actions up to this value hold the yaw, in [-1, 1).
+
+    The turning speed rises linearly from here to an action of 1. At -1 only an action of -1 holds, which a policy rarely
+    reaches. A deployed policy needs the same value.
     """
 
     stiffness_phase: Callable[[ManagerBasedEnv], torch.Tensor] | None = None
