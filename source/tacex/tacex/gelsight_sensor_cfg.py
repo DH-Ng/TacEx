@@ -1,8 +1,8 @@
 import json
-import numpy as np
 from typing import Any, ClassVar, Literal
 
 import cv2
+import numpy as np
 
 from isaaclab.sensors import SensorBaseCfg
 from isaaclab.utils import configclass
@@ -210,6 +210,18 @@ class GelSightSensorCfg(SensorBaseCfg):
 
         None uses Isaac Lab's default renderer (Isaac RTX, needs Kit).
         """
+        raycast_surface: str | None = None
+        """Render the depth by ray casting against the Newton model instead of with a camera (no Kit, Newton only).
+
+        "object": the camera sees what presses into a rigid gelpad, rigid shapes and deformables. "soft_gelpad": it sees
+        the surface of a deformable gelpad from behind. None: render with a camera, see :attr:`renderer_cfg`.
+        Only depth is rendered, see :mod:`tacex.raycast_depth`.
+        """
+        raycast_ignore_expr: str | None = "/Robot/"
+        """Regex of the labels of the bodies, shapes and deformables which are not ray cast, e.g. the gripper around the
+        camera. Add a simulated soft gelpad for the surface "object", which would otherwise hide the indenter, e.g.
+        ``"/Robot/|/pad_"``. The surface "soft_gelpad" sees all deformables."""
+
         clipping_range_m: tuple[float, float] = (0.024, 0.028)
         """Near and far clipping plane of the sensor camera (in meters).
 

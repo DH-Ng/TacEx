@@ -15,6 +15,7 @@ from isaaclab.sim.views import FrameView
 
 from .gelsight_sensor_data import GelSightSensorData
 from .latency import FrameDelayBuffer
+from .raycast_depth import RaycastCamera
 from .simulation_approaches.gelsight_simulator import GelSightSimulator
 from .tactile_output import SIMULATED_OUTPUTS, SimulatorSlot, TactileOutput
 from .utils.debug_vis import SensorDebugWindow, to_rgba
@@ -69,13 +70,26 @@ class _PrimPathView:
     """
 
     def __init__(self, prim_path_expr: str, stage, num_envs: int):
-        # Newton clones the envs internally: the stage only holds the prims of the source env
-        self.prims = sim_utils.find_matching_prims(prim_path_expr, stage=stage)
-        self.prim_paths = [prim.GetPath().pathString for prim in self.prims]
+        # Newton clones the envs internally: the stage may only hold the prims of the source env. ``prims`` still has one
+        # entry per env (in env order), so that the debug outputs of every env can be selected.
+        found = sim_utils.find_matching_prims(prim_path_expr, stage=stage)
+        self.prim_paths = [prim.GetPath().pathString for prim in found]
+        self.prims = [_PrimStandIn() for _ in range(num_envs)]
+        for prim, path in zip(found, self.prim_paths, strict=True):
+            env = re.search(r"/env_(\d+)/", path)
+            self.prims[int(env.group(1)) if env else 0] = prim
         self.count = num_envs
+        self._prim_path_expr = prim_path_expr
 
     def get_world_poses(self, *args, **kwargs):
-        raise NotImplementedError("Poses of a sensor on a physics body are not available through the prim view.")
+        """Positions and (x, y, z, w) orientations of the sensor bodies of all envs, read from the Newton state."""
+        from isaaclab_newton.physics import NewtonManager
+
+        pattern = re.compile(self._prim_path_expr)
+        labels = NewtonManager.get_model().body_label
+        bodies = [i for i, label in enumerate(labels) if pattern.fullmatch(label)]
+        poses = wp.to_torch(NewtonManager.get_state_0().body_q)[bodies]
+        return poses[:, :3], poses[:, 3:]
 
 
 class GelSightSensor(SensorBase):
@@ -996,6 +1010,9 @@ class GelSightSensor(SensorBase):
             ),
             depth_clipping_behavior="max",
         )
+        if self.cfg.sensor_camera_cfg.raycast_surface is not None:
+            # camera_cfg only describes the view here, no camera prim is created
+            return RaycastCamera(self.cfg, self.camera_cfg, self.cfg.prim_path, self._num_envs, self._device)
         if self.cfg.sensor_camera_cfg.renderer_cfg is not None:
             self.camera_cfg.renderer_cfg = self.cfg.sensor_camera_cfg.renderer_cfg
         camera = Camera(cfg=self.camera_cfg)
