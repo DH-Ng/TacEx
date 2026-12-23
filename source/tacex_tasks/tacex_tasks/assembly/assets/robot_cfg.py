@@ -12,12 +12,29 @@ from tacex_assets import TACEX_ASSETS_DATA_DIR
 GSMINI_USD_PATH = f"{TACEX_ASSETS_DATA_DIR}/Robots/Franka/GelSight_Mini/Gripper/physx_rigid_gelpads_flattened.usd"
 
 
+_JOINT_FRICTION = {
+    "panda_shoulder": {
+        "panda_joint1": 1.25,
+        "panda_joint2": 1.18,
+        "panda_joint3": 0.59,
+        "panda_joint4": 0.74,
+    },
+    "panda_forearm": {"panda_joint5": 0.86, "panda_joint6": 0.83, "panda_joint7": 0.51},
+}
+"""Friction of the arm joints [Nm], fitted to the real Panda with ``impedance_fit.py`` of TacEx-Sim2Real (one recording,
+without franky's friction compensation). Without it, the elbow drifts in the nullspace of the impedance controller."""
+
+
 def _with_gsmini(cfg: ArticulationCfg) -> ArticulationCfg:
     """Swap the asset of a NIST robot config. Solver, contact offset and gravity settings stay the NIST ones."""
     actuators = dict(cfg.actuators)
     # the light wrist joints need armature for the impedance controller at 200 Hz; the USD authors none
     for name in ("panda_shoulder", "panda_forearm"):
-        actuators[name] = actuators[name].replace(armature=0.1)
+        actuators[name] = actuators[name].replace(armature=0.1, friction=_JOINT_FRICTION[name])
+    if cfg is nist_assets.FRANKA_PANDA_PHYSX_CFG:
+        # PhysX also has a friction for moving joints, without it the friction only holds joints at rest
+        for name, friction in _JOINT_FRICTION.items():
+            actuators[name] = actuators[name].replace(dynamic_friction=friction)
     # keep the finger armature of the USD (1.0), without it the fingers diverge under contact
     actuators["panda_hand"] = actuators["panda_hand"].replace(armature=None)
     init_state = cfg.init_state.replace(joint_pos={**cfg.init_state.joint_pos, "panda_finger_joint.*": 0.04})

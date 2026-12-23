@@ -364,6 +364,10 @@ class GraspedEnvCfg(AssemblyEnvCfg):
             mode="reset",
             params={"robot_cfg": SceneEntityCfg("robot", joint_names=["panda_finger_.*"])},
         )
+        # the fitted friction of the real robot is not exact, and it changes e.g. with temperature
+        self.events.joint_friction = EventTerm(
+            func=mdp.randomize_joint_friction, mode="reset", params={"asset_cfg": _ARM, "scale_range": (0.5, 1.5)}
+        )
         # compliant gelpads for Newton, does nothing with PhysX
         self.events.gelpad_compliance = EventTerm(func=mdp.set_gelpad_compliance, mode="reset")
         self.events.fixed_position_noise = EventTerm(

@@ -13,6 +13,7 @@ from .actions import (
 )
 from .events import (
     close_gripper,
+    randomize_joint_friction,
     reset_fixed_on_plate,
     reset_fixed_position_noise,
     reset_held_asset_between_fingers,
@@ -75,6 +76,7 @@ __all__ = [
     "near_hole",
     "position_relative_to_fixed_asset",
     "previous_action",
+    "randomize_joint_friction",
     "reset_fixed_on_plate",
     "reset_fixed_position_noise",
     "reset_held_asset_between_fingers",

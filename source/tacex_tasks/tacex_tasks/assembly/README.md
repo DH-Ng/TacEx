@@ -68,6 +68,8 @@ Differences to the NIST robot:
 
 - The controlled and observed frame is `TCP`, the centre between the gelpads.
 - The arm joints have armature 0.1, which the impedance controller needs.
+- The arm joints have friction, fitted to the real Panda (`assets/robot_cfg.py`). The tasks with a grasped part scale it
+  by 0.5 to 1.5 per joint at every reset, disable with `env.events.joint_friction=null`.
 - The colliders keep the rest offsets of the USD, so the gripper indents the gelpads by at most 2.5 mm.
 - The two fingers are not mechanically coupled (the NIST asset has a mimic joint).
 - The global GPU physics buffers are sized for a 16 GB GPU. Set `env.gpu_memory_gb` for another size: PhysX buffers

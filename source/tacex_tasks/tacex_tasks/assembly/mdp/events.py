@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import torch
 
 import isaaclab.utils.math as math_utils
-from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -159,3 +159,26 @@ def set_gelpad_compliance(env: ManagerBasedRLEnv, env_ids: torch.Tensor) -> None
     values[np.isin(mapping, pads)] = 1
     priority.assign(wp.array(values, dtype=priority.dtype, device=priority.device))
     NewtonManager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
+
+
+class randomize_joint_friction(ManagerTermBase):
+    """Scale the friction of every joint in ``asset_cfg`` by its own random factor, around the values of the asset."""
+
+    def __init__(self, cfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self.asset = env.scene[cfg.params["asset_cfg"].name]
+        # read before the first write
+        self.nominal = self.asset.data.joint_friction_coeff.torch.clone()
+
+    def __call__(
+        self, env: ManagerBasedRLEnv, env_ids: torch.Tensor, asset_cfg: SceneEntityCfg, scale_range: tuple[float, float]
+    ):
+        env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+        nominal = self.nominal[env_ids][:, asset_cfg.joint_ids]
+        friction = nominal * math_utils.sample_uniform(*scale_range, nominal.shape, device=env.device)
+        kwargs = {}
+        if "physx" in type(self.asset).__module__:
+            kwargs["joint_dynamic_friction_coeff"] = friction
+        self.asset.write_joint_friction_coefficient_to_sim_index(
+            joint_friction_coeff=friction, joint_ids=asset_cfg.joint_ids, env_ids=env_ids, **kwargs
+        )
