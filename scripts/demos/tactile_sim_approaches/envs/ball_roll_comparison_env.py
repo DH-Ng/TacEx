@@ -67,9 +67,7 @@ class BallRollingComparisonEnv(BallRollingTacSLEnv):
         cfg.prim_path = f"{robot}/gelsight_mini_case"
         cfg.debug_vis = env_cfg.sensor_debug_vis
         if name == "fots":
-            frames = cfg.marker_motion_sim_cfg.frame_transformer_cfg
-            frames.prim_path = f"{robot}/gelsight_mini_gelpad"
-            frames.target_frames[0].prim_path = ball
+            cfg.marker_motion_sim_cfg.contact_object_prim_path_expr = ball
         elif name == "tacsl":
             sim_cfg = cfg.optical_sim_cfg.copy()
             sim_cfg.force_field.elastomer_prim_path_expr = f"{robot}/gelsight_mini_gelpad"

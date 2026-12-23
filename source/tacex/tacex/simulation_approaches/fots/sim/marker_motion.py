@@ -10,11 +10,12 @@
 # Main changes:
 # - rewrote computations to be more akin to the equations in the paper
 # - added delta s_max and delta theta_max to clip the marker motion
-# - #todo vectorize
-# - #todo multi FrameTransformer rotation extraction (currently, can only use FOTS for single object)
+# - vectorized over markers and sensors with torch, so that it runs on the GPU
+# - #todo twist of several objects (currently, can only use FOTS for single object)
 
 import math
 import numpy as np
+import torch
 
 import cv2
 
@@ -33,10 +34,16 @@ class MarkerMotion:
         y0=0,
         is_flow=True,
         marker_positions=None,
+        dilate_scale=0.001,
+        shear_max=10.0,
     ):
         self.frame0_blur = frame0_blur
 
         self.lamb = lamb
+        self.shear_max = shear_max
+        """Largest shear displacement in pixels (length of the vector)."""
+        self.dilate_scale = dilate_scale
+        """Gain of the dilation: displacement per mm of deformed gel height and pixel of distance."""
 
         self.mm2pix = mm2pix
         self.num_markers_col = num_markers_col
@@ -80,52 +87,71 @@ class MarkerMotion:
                 [self.num_markers_row, self.num_markers_col]
             )
 
+        self._markers = np.stack((self.init_marker_x_pos, self.init_marker_y_pos), axis=-1).reshape(-1, 2)
+        self._markers = self._markers.astype(np.float32)
+
         self.marker_x_pos = self.init_marker_x_pos
         self.marker_y_pos = self.init_marker_y_pos
 
-    def _shear(self, center_x, center_y, lamb, shear_x, shear_y, xx, yy, shear_max=10):
-        # TODO: add force and torque effect
-        g = np.exp(-lamb * ((xx - center_x) ** 2 + (yy - center_y) ** 2))
+    def displacement(self, height, contact_mask, start, current, shear=None, centre=None):
+        """Marker displacements of a batch of sensors, on the device of ``height``.
 
-        # use max delta s, like in the paper eq (12)
-        shear_x = np.clip(shear_x, -shear_max, shear_max)
-        shear_y = np.clip(shear_y, -shear_max, shear_max)
+        Args:
+            height: Height of the deformed gel, (N, H, W) in mm. Only differences within one image count.
+            contact_mask: Contact area, (N, H, W).
+            start: Contact ``(x, y, theta)`` when the contact began, (N, 3): mm from the image centre and rad.
+            current: The same now, (N, 3).
+            shear: How far the object slid over the gel since the contact began, (N, 2) in mm along x and y of the
+                image. If None, it is how far the contact centre moved.
+            centre: Point around which shear and twist fall off, (N, 2) in mm from the image centre (``G`` of the FOTS
+                paper). If None: the shear around the start of the contact, the twist around its current centre.
 
-        dx, dy = shear_x * g, shear_y * g
+        Returns:
+            Displacement from the initial marker positions, (N, M, 2) in pixels.
+        """
+        device = height.device
+        half = torch.tensor([self.tactile_img_width / 2, self.tactile_img_height / 2], device=device)
+        markers = torch.as_tensor(self._markers, device=device)  # (M, 2) as (x, y)
+        pixel = markers.long()
+        inside = (
+            (pixel[:, 0] >= 0) & (pixel[:, 0] < self.tactile_img_width)
+            & (pixel[:, 1] >= 0) & (pixel[:, 1] < self.tactile_img_height)
+        )  # fmt: skip
+        x, y = pixel[:, 0].clamp(0, self.tactile_img_width - 1), pixel[:, 1].clamp(0, self.tactile_img_height - 1)
+        touching = (contact_mask[:, y, x] == 1) & inside  # (N, M): markers in contact
+        heights = (height[:, y, x] - height.amin(dim=(1, 2))[:, None]) * touching
 
-        return dx, dy
+        # dilation under normal load: every marker in contact pushes the others away
+        offset = markers[:, None, :] - pixel[None, :, :].float()  # (M, M, 2): marker m from contact marker i
+        weights = torch.exp(-self.lamb[0] * (offset**2).sum(-1))[..., None] * offset
+        moved = self.dilate_scale * torch.stack([heights @ weights[..., k].T for k in range(2)], dim=-1)
 
-    def _twist(self, center_x, center_y, lamb, theta, xx, yy, theta_max_deg=60):
-        theta = np.clip(theta, -theta_max_deg / 180.0 * math.pi, theta_max_deg / 180.0 * math.pi)
+        # shear (limited to shear_max pixels, eq. 12 of the paper); the contact centre is only known to whole pixels
+        if shear is None:
+            shear = ((current[:, :2] - start[:, :2]) * self.mm2pix).trunc()
+        else:
+            shear = shear * self.mm2pix
+        length = torch.linalg.vector_norm(shear, dim=-1, keepdim=True)
+        shear = shear * (self.shear_max / length.clamp(min=self.shear_max))
+        shear_centre = start[:, :2] if centre is None else centre
+        offset = markers - (shear_centre * self.mm2pix + half).trunc()[:, None, :]
+        moved = moved + shear[:, None, :] * torch.exp(-self.lamb[1] * (offset**2).sum(-1, keepdim=True))
 
-        offset_x = xx - center_x
-        offset_y = yy - center_y
+        # twist: displacement is the rotated minus the original offset from the current contact
+        theta_max = 60 / 180 * math.pi
+        theta = current[:, 2] - start[:, 2]
+        theta = torch.atan2(torch.sin(theta), torch.cos(theta)).clamp(-theta_max, theta_max)[:, None]  # wrapped
+        twist_centre = current[:, :2] if centre is None else centre
+        offset = markers - (twist_centre * self.mm2pix + half).trunc()[:, None, :]
+        ox, oy = offset[..., 0], offset[..., 1]
+        rotated = torch.stack(
+            [ox * (torch.cos(theta) - 1) - oy * torch.sin(theta), ox * torch.sin(theta) + oy * (torch.cos(theta) - 1)],
+            dim=-1,
+        )
+        moved = moved + rotated * torch.exp(-self.lamb[2] * (offset**2).sum(-1, keepdim=True))
 
-        g = np.exp(-lamb * (offset_x**2 + offset_y**2))
-
-        rotx = offset_x * np.cos(theta - 1) - offset_y * np.sin(theta)
-        roty = offset_x * np.sin(theta) + offset_y * np.cos(theta - 1)
-
-        # rotx = offset_x * np.cos(theta) - offset_y * np.sin(theta)
-        # roty = offset_x * np.sin(theta) + offset_y * np.cos(theta)
-
-        # rotx = np.clip(rotx, -theta_max_deg / 180.0 * math.pi, theta_max_deg / 180.0 * math.pi)
-        # roty = np.clip(roty, -theta_max_deg / 180.0 * math.pi, theta_max_deg / 180.0 * math.pi)
-
-        dx = rotx * g
-        dy = roty * g
-        return dx, dy
-
-    def _dilate(self, lamb, xx, yy):
-        dx, dy = 0.0, 0.0
-        # todo vectorize
-        for i in range(len(self.contact)):
-            g = np.exp(-lamb * ((xx - self.contact[i][1]) ** 2 + (yy - self.contact[i][0]) ** 2))
-
-            dx += self.contact[i][2] * (xx - self.contact[i][1]) * g
-            dy += self.contact[i][2] * (yy - self.contact[i][0]) * g
-
-        return dx, dy
+        # without a marker in contact nothing moves
+        return moved * touching.any(dim=1)[:, None, None]
 
     def _generate(self, xx, yy):
         img = np.zeros_like(self.frame0_blur.copy())
@@ -149,79 +175,21 @@ class MarkerMotion:
         img = img[: self.tactile_img_height, : self.tactile_img_width]
         return img
 
-    def _motion_callback(self, marker_x_pos, marker_y_pos, depth_map, contact_mask, traj):
-        # normalize height of depth map
-        depth_map = depth_map - depth_map.min()
-        # Convert from m to mm - or to cm, cause cm is used in fots?
-        # See https://github.com/Rancho-zhao/FOTS/blob/FOTS-mujoco/marker_motion.py#L107
-        depth_map /= 1000
+    def marker_sim(self, depth_map, contact_mask, traj, shear=None, centre=None):
+        """Marker positions (x, y), each (rows, cols), of one sensor: numpy wrapper around :meth:`displacement`.
 
-        # extract which markers are in contact
-        for i in range(self.num_markers_col):
-            for j in range(self.num_markers_row):
-                y_pos = int(marker_y_pos[j, i])
-                x_pos = int(marker_x_pos[j, i])
-                if (
-                    (y_pos >= self.tactile_img_height)
-                    or (y_pos < 0)
-                    or (x_pos >= self.tactile_img_width)
-                    or (x_pos < 0)
-                ):
-                    continue
-                if contact_mask[y_pos, x_pos] == 1.0:
-                    tactile_img_height = depth_map[y_pos, x_pos]
-
-                    self.contact.append([y_pos, x_pos, tactile_img_height])
-
-        if not self.contact:
-            marker_x_pos, marker_y_pos = self.init_marker_x_pos, self.init_marker_y_pos
-            return marker_x_pos, marker_y_pos
-
-        # compute marker motion under normal load
-        x_dd, y_dd = self._dilate(self.lamb[0], marker_x_pos, marker_y_pos)
-        new_x_pos = marker_x_pos + x_dd  # *0.0
-        new_y_pos = marker_y_pos + y_dd  # *0.0
-
-        if len(traj) >= 2:
-            # under shear load
-            # print("traj diff x,y ", (traj[-1][0] - traj[0][0]), (traj[-1][1] - traj[0][1]))
-            x_ds, y_ds = self._shear(
-                int(traj[0][0] * self.mm2pix + self.tactile_img_width / 2),
-                int(traj[0][1] * self.mm2pix + self.tactile_img_height / 2),
-                self.lamb[1],
-                int((traj[-1][0] - traj[0][0]) * self.mm2pix),
-                int((traj[-1][1] - traj[0][1]) * self.mm2pix),
-                marker_x_pos,
-                marker_y_pos,
-            )
-            new_x_pos += x_ds
-            new_y_pos += y_ds
-
-            # # under twist load
-            # print("theta diff ", np.rad2deg(traj[-1][2]-traj[0][2]))
-            # theta = max(min(traj[-1][2]-traj[0][2], 50 / 180.0 * math.pi), -50 / 180.0 * math.pi) # -50 = max angle, traj rotation is in rad!
-            theta = traj[-1][2] - traj[0][2]
-            # print("theta is ", np.rad2deg(theta))
-
-            x_dt, y_dt = self._twist(
-                int(traj[-1][0] * self.mm2pix + self.tactile_img_width / 2),
-                int(traj[-1][1] * self.mm2pix + self.tactile_img_height / 2),
-                self.lamb[2],
-                theta,
-                marker_x_pos,
-                marker_y_pos,
-            )
-            new_x_pos += x_dt
-            new_y_pos += y_dt
-
-        return new_x_pos, new_y_pos
-
-    def marker_sim(self, depth_map, contact_mask, traj):
-        # update marker positions
-        new_marker_x_pos, new_marker_y_pos = self._motion_callback(
-            self.init_marker_x_pos, self.init_marker_y_pos, depth_map, contact_mask, traj
-        )
-
-        self.contact = []
-
-        return new_marker_x_pos, new_marker_y_pos
+        ``traj`` is a list of contact poses ``[x, y, theta]``; only the first and the last one count. ``shear``: see
+        :meth:`displacement`, (2,) in mm; ``centre`` likewise.
+        """
+        first, last = (traj[0], traj[-1]) if len(traj) >= 2 else ([0.0] * 3, [0.0] * 3)
+        moved = self.displacement(
+            torch.as_tensor(np.asarray(depth_map), dtype=torch.float32)[None],
+            torch.as_tensor(np.asarray(contact_mask))[None],
+            torch.tensor([first], dtype=torch.float32),
+            torch.tensor([last], dtype=torch.float32),
+            None if shear is None else torch.tensor(np.asarray(shear), dtype=torch.float32)[None],
+            None if centre is None else torch.tensor(np.asarray(centre), dtype=torch.float32)[None],
+        )[0].numpy()
+        grid = (self.num_markers_row, self.num_markers_col, 2)
+        moved = moved.reshape(grid)
+        return self.init_marker_x_pos + moved[..., 0], self.init_marker_y_pos + moved[..., 1]

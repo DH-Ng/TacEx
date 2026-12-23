@@ -1,5 +1,3 @@
-from dataclasses import MISSING
-
 from tacex import GelSightSensorCfg
 from tacex.simulation_approaches.fots import FOTSMarkerSimulatorCfg
 from tacex.simulation_approaches.gpu_taxim import TaximSimulatorCfg
@@ -43,7 +41,6 @@ GELSIGHT_MINI_TAXIM_FOTS_CFG = GELSIGHT_MINI_TAXIM_FOTS_CFG.replace(
         ),
         tactile_img_res=(320, 240),
         device="cuda",
-        frame_transformer_cfg=MISSING,
     ),
     compute_indentation_depth_class="optical_sim",
     device="cuda",  # use gpu per default #TODO currently gpu mandatory, also enable cpu only usage?

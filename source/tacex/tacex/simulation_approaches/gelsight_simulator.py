@@ -6,6 +6,7 @@ Each simulation method class should inherit from this class and implement the ab
 
 from __future__ import annotations
 
+import re
 import math
 import torch
 from abc import ABC, abstractmethod
@@ -69,6 +70,19 @@ class GelSightSimulator(ABC):
         # self._num_envs = self.sensor._num_envs
 
         # self._initialize_impl()
+
+    def _resolve_env_regex_ns(self, expr: str | None) -> str | None:
+        """Replaces ``{ENV_REGEX_NS}`` (not resolved by the scene inside simulator cfgs) using the sensor prim path."""
+        if expr is None or "{ENV_REGEX_NS}" not in expr:
+            return expr
+        # the env wildcard is 'env_.*' or, in paths filled in by the InteractiveScene, 'env_[^/]+'
+        match = re.match(r"^(.*?/env_(?:\.\*|\[\^/\]\+))", self.sensor.cfg.prim_path)
+        if match is None:
+            raise ValueError(
+                f"Cannot resolve '{{ENV_REGEX_NS}}' in '{expr}': the sensor prim path '{self.sensor.cfg.prim_path}'"
+                " contains no 'env_[^/]+' or 'env_.*'. Use the full prim path expression instead."
+            )
+        return expr.format(ENV_REGEX_NS=match.group(1))
 
     @abstractmethod
     def _initialize_impl(self):

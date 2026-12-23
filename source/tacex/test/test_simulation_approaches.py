@@ -108,7 +108,10 @@ SENSOR_CFGS: dict[str, GelSightSensorCfg] = {
     "fots": _cfg(
         GELSIGHT_MINI_TAXIM_FOTS_CFG,
         "fots",
-        marker_motion_sim_cfg=GELSIGHT_MINI_TAXIM_FOTS_CFG.marker_motion_sim_cfg.replace(frame_transformer_cfg=None),
+        marker_motion_sim_cfg=GELSIGHT_MINI_TAXIM_FOTS_CFG.marker_motion_sim_cfg.replace(
+            # the tests press without rotation: only the dilation moves markers, which is tiny at the default gain
+            dilate_scale=0.1,
+        ),
         data_types=["tactile_rgb", "marker_motion", "marker_motion_image", "height_map"],
     ),
 }
@@ -357,11 +360,11 @@ def test_fots_reset_is_per_env(scene):
     assert after.data_ptr() == buffer.data_ptr()
     # reset env: current markers back at the initial positions, trajectory cleared
     assert torch.allclose(after[reset_env, 1], after[reset_env, 0])
-    assert sensor.marker_motion_simulator._trajectories[reset_env] == []
+    assert not sensor.marker_motion_simulator._has_start[reset_env]
     # other envs untouched
     assert (after[kept_env] == SENTINEL).all(), "reset wrote into an env that was not reset"
     assert torch.equal(after[NO_CONTACT_ENV], before[NO_CONTACT_ENV])
-    assert len(sensor.marker_motion_simulator._trajectories[kept_env]) > 0
+    assert sensor.marker_motion_simulator._has_start[kept_env]
 
 
 def test_marker_motion_image(scene):

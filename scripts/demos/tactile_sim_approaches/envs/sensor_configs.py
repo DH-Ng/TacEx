@@ -1,6 +1,3 @@
-from isaaclab.markers.config import FRAME_MARKER_CFG
-from isaaclab.sensors import FrameTransformerCfg, OffsetCfg
-
 from tacex.simulation_approaches.fots import FOTSMarkerSimulatorCfg
 from tacex.simulation_approaches.gpu_taxim import TaximSimulatorCfg
 from tacex.simulation_approaches.tacsl import TacSLForceFieldCfg
@@ -61,23 +58,7 @@ TAXIM_FOTS_CFG = GELSIGHT_MINI_TAXIM_FOTS_CFG.replace(
         ),
         tactile_img_res=(320, 240),
         device="cuda",
-        frame_transformer_cfg=FrameTransformerCfg(
-            prim_path="/World/envs/env_.*/Robot/gelsight_mini_gelpad",  # "/World/envs/env_.*/Robot/gelsight_mini_case",
-            # you have to make sure that the asset frame center is correct, otherwise wrong shear/twist motions
-            source_frame_offset=OffsetCfg(
-                # rot=(0.0, 0.92388, -0.38268, 0.0) # values for the robot used here
-            ),
-            target_frames=[FrameTransformerCfg.FrameCfg(prim_path="/World/envs/env_.*/ball")],
-            debug_vis=False,  # the sensor camera would render the markers
-            visualizer_cfg=FRAME_MARKER_CFG.replace(
-                # keep existing markers, only scale them down
-                markers={
-                    **FRAME_MARKER_CFG.markers,
-                    "frame": FRAME_MARKER_CFG.markers["frame"].replace(scale=(0.01, 0.01, 0.01)),
-                },
-                prim_path="/Visuals/FrameTransformerForFots",
-            ),
-        ),
+        contact_object_prim_path_expr="/World/envs/env_.*/ball",
     ),
     data_types=["marker_motion", "tactile_rgb"],
 )

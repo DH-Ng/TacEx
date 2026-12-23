@@ -183,10 +183,6 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
         prim_path="/World/envs/env_.*/Robot",
     )
 
-    # setup marker for FOTS frame_transformer
-    marker_cfg = FRAME_MARKER_CFG.copy()
-    marker_cfg.markers["frame"].scale = (0.01, 0.01, 0.01)
-    marker_cfg.prim_path = "/Visuals/FrameTransformer"
 
     gsmini = GELSIGHT_MINI_TAXIM_FOTS_CFG.replace(
         prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
@@ -215,16 +211,7 @@ class BallRollingEnvCfg(DirectRLEnvCfg):
             ),
             tactile_img_res=(320, 240),
             device="cuda",
-            frame_transformer_cfg=FrameTransformerCfg(
-                prim_path="/World/envs/env_.*/Robot/gelsight_mini_gelpad",  # "/World/envs/env_.*/Robot/gelsight_mini_case",
-                # you have to make sure that the asset frame center is correct, otherwise wrong shear/twist motions
-                source_frame_offset=OffsetCfg(
-                    # rot=(0.0, 0.92388, -0.38268, 0.0) # values for the robot used here
-                ),
-                target_frames=[FrameTransformerCfg.FrameCfg(prim_path="/World/envs/env_.*/ball")],
-                debug_vis=False,  # the sensor camera would render the markers
-                visualizer_cfg=marker_cfg,
-            ),
+            contact_object_prim_path_expr="/World/envs/env_.*/ball",
         ),
         data_types=["marker_motion", "tactile_rgb"],
     )

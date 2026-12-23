@@ -320,19 +320,7 @@ class ShapeTouchEnvCfg(DirectRLEnvCfg):
             ),
             tactile_img_res=(320, 240),
             device="cuda",
-            # frame_transformer_cfg=FrameTransformerCfg(
-            #     prim_path="/World/envs/env_.*/Robot/gelsight_mini_case",
-            #     target_frames=[
-            #         FrameTransformerCfg.FrameCfg(prim_path=f"/World/envs/env_.*/{obj_name}")
-            #         for obj_name in list(shapes.keys())
-            #     ],
-            #     source_frame_offset=OffsetCfg(
-            #         pos=(0, 0, 0.131)
-            #         # rot=(0.0, 0.92388, -0.38268, 0.0) # values for the robot used here
-            #     ),
-            #     debug_vis=True,
-            #     visualizer_cfg=marker_cfg,
-            # ),
+            # contact_object_prim_path_expr=f"/World/envs/env_.*/{next(iter(shapes))}",
         ),
         data_types=["marker_motion", "tactile_rgb"],
     )
