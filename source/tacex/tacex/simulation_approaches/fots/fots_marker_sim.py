@@ -22,7 +22,7 @@ from ...tactile_output import TactileOutput
 from ..gelsight_simulator import GelSightSimulator
 from ..gpu_taxim import TaximSimulator
 from ..gpu_taxim.sim import TaximTorch
-from .sim import MarkerMotion
+from .sim import MarkerMotion, deform_at_resolution
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +159,9 @@ class FOTSMarkerSimulator(GelSightSimulator):
 
         height_map_shifted = self._taxim._TaximTorch__get_shifted_height_map(self._indentation_depth, height_map)
         if self.cfg.gel_deformation:
-            deformed_gel, contact_mask = self._taxim._TaximTorch__compute_gel_pad_deformation(height_map_shifted)
+            deformed_gel, contact_mask = deform_at_resolution(
+                self._taxim._TaximTorch__compute_gel_pad_deformation, height_map_shifted, self.cfg.deformation_res
+            )
             deformed_gel = deformed_gel.max() - deformed_gel
         else:
             # indentation of the object below the undeformed gel surface

@@ -86,6 +86,13 @@ class FOTSMarkerSimulatorCfg(GelSightSimulatorCfg):
     paper. Much faster with many environments, but the contact area and therefore the markers differ somewhat.
     """
 
+    deformation_res: tuple[int, int] | None = None
+    """(width, height) at which the gel deformation is computed, the result being scaled back to ``tactile_img_res``.
+
+    None computes it at ``tactile_img_res``. (80, 60) is many times faster with many environments and moves the markers
+    by a few pixels at most differently. No effect if ``gel_deformation`` is False.
+    """
+
     shear_source: str = "contact_point"
     """Where shear comes from, with a contact object:
 

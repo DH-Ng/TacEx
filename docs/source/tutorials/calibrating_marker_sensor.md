@@ -261,7 +261,7 @@ When training a policy, randomize `marker_shear_force_scale`, `marker_normal_for
   displaced under a held shear load. No scale fixes this. If your task depends on it, compare marker positions instead,
   using the `marker_motion` output of the FOTS or FEM simulators (they use the same `marker_cfg.positions`).
   For FOTS, set `mm_to_pixel` to `1 / mm_per_pixel` (15.8 for the default; the cfg default is 19.58), and calibrate
-  `lamb`, `dilate_scale` and `shear_max` (`scripts/calibration/fit.py --backend r`). With
+  `lamb`, `dilate_scale` and `shear_max` (`scripts/calibration/fit.py --backend r` of TacEx-Sim2Real). With
   `contact_object_prim_path_expr`, its shear is by default how far the object surface at the contact slid. With
   `shear_source="object_origin"` it is the translation of the object's origin, as in the FOTS paper: a rolling ball
   shears then.

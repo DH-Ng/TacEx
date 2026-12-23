@@ -36,7 +36,7 @@ def _contact_axis(sensor) -> float:
     return 0.5 * math.atan2(2 * (x * y).mean().item(), (x * x - y * y).mean().item())
 
 
-def _scene(shear_source="contact_point", gel_deformation=True):
+def _scene(shear_source="contact_point", gel_deformation=True, deformation_res=None):
     sim_utils.SimulationContext.clear_instance()  # the scene of the previous test
     sim_utils.create_new_stage()
     sim = sim_utils.SimulationContext(sim_utils.SimulationCfg(dt=0.01, device="cuda"))
@@ -47,7 +47,7 @@ def _scene(shear_source="contact_point", gel_deformation=True):
             clipping_range_m=(0.024, 0.029),
         ),
         marker_motion_sim_cfg=GELSIGHT_MINI_TAXIM_FOTS_CFG.marker_motion_sim_cfg.replace(
-            contact_object_prim_path_expr="/World/env_0/Object", shear_source=shear_source, gel_deformation=gel_deformation
+            contact_object_prim_path_expr="/World/env_0/Object", shear_source=shear_source, gel_deformation=gel_deformation, deformation_res=deformation_res
         ),
         data_types=["tactile_rgb", "marker_motion", "height_map"],
         debug_vis=False,
@@ -105,9 +105,9 @@ def test_markers_turn_with_the_contact_object():
 
 @pytest.mark.parametrize("slide", [(0.0005, 0.0), (0.0, 0.0005)])
 @pytest.mark.parametrize("shear_source", ["contact_point", "object_origin"])
-@pytest.mark.parametrize("gel_deformation", [True, False])
-def test_markers_slide_with_the_contact_object(slide, shear_source, gel_deformation):
-    sim, sensor, obj = _scene(shear_source, gel_deformation)
+@pytest.mark.parametrize("gel_deformation, deformation_res", [(True, None), (True, (80, 60)), (False, None)])
+def test_markers_slide_with_the_contact_object(slide, shear_source, gel_deformation, deformation_res):
+    sim, sensor, obj = _scene(shear_source, gel_deformation, deformation_res)
     before, centre = sensor.data.output["marker_motion"][0, 1].clone(), _contact_centre(sensor)
     pose = obj.data.root_pose_w.torch.clone()
     pose[:, :2] += torch.tensor(slide, device=pose.device)

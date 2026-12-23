@@ -5,6 +5,7 @@ import numpy as np
 from pathlib import Path
 
 import pytest
+import torch
 
 # loaded by path: importing the tacex package would need Isaac Lab
 MODULE = Path(__file__).parents[1] / "tacex" / "simulation_approaches" / "fots" / "sim" / "marker_motion.py"
@@ -69,3 +70,20 @@ def test_shear_follows_the_given_slide_and_is_capped():
     for slide, pixels in (([0.5, -0.25], np.array([0.5, -0.25]) * motion.mm2pix), ([5.0, 0.0], [20.0, 0.0]), ([3.0, -4.0], [12.0, -16.0])):
         x, y = motion.marker_sim(np.zeros((240, 320)), contact, still, slide)
         assert np.allclose(np.stack([x, y], axis=-1).reshape(-1, 2) - MARKERS, pixels * falloff, atol=3e-5)
+
+
+def test_deformation_at_low_resolution_keeps_depth_and_area():
+    height_map = torch.zeros((2, 240, 320))
+    height_map[0, 100:140, 140:180] = -1.0  # one sensor in contact, one without
+    seen = []
+
+    def deform(h):
+        seen.append(h)
+        return h, h < 0
+
+    deformed, mask = marker_motion.deform_at_resolution(deform, height_map, (80, 60))
+    assert seen[0].shape == (2, 60, 80)
+    assert deformed.shape == height_map.shape
+    assert seen[0][0].min() == pytest.approx(-1.0)
+    assert int(mask[0].sum()) == pytest.approx(1600, rel=0.1)
+    assert not mask[1].any()

@@ -20,6 +20,28 @@ import torch
 import cv2
 
 
+def deform_at_resolution(deform, height_map: torch.Tensor, res: tuple[int, int] | None):
+    """Runs the gel deformation at a lower resolution and scales the result back up, which is much faster.
+
+    :param deform:     Maps shifted height maps (N, H, W) to the deformed gel (N, H, W) and the contact mask.
+    :param height_map: Shifted height maps (N, H, W) in mm.
+    :param res:        (width, height) to deform at; None for the resolution of the height map.
+    :return: Deformed gel and contact mask at the resolution of the height map.
+    """
+    size = tuple(height_map.shape[1:])
+    if res is None or (res[1], res[0]) == size:
+        return deform(height_map)
+
+    def resize(x, size):
+        return torch.nn.functional.interpolate(x[:, None], size=size, mode="bilinear", align_corners=False)[:, 0]
+
+    low = resize(height_map, (res[1], res[0]))
+    # the resize flattens sharp tips: keep the deepest point at the pressing depth
+    low = low + (height_map.amin(dim=(1, 2)) - low.amin(dim=(1, 2)))[:, None, None]
+    deformed, mask = deform(low)
+    return resize(deformed, size), resize(mask.float(), size) > 0.5
+
+
 class MarkerMotion:
     def __init__(
         self,
