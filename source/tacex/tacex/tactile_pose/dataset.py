@@ -28,6 +28,16 @@ SENSOR_KEYS = ("rgb", "ref", "contact")
 RUN_KEYS = ("source", "object", "grasp_ranges", "randomize", "background_dir", "physics", "commit", "sim2real_commit")
 """Entries of the shard ``meta`` which are kept with a model, as far as a shard has them."""
 
+MAX_GRASP_DISTANCE_MM = 20.0
+"""Samples whose part axis is further from the fingertip are dropped: the part was not in the gripper."""
+
+
+def held_mask(kp_mm: torch.Tensor) -> torch.Tensor:
+    """(N,) bool: the axis of the part, from keypoint 0 to 1 of ``kp_mm`` (N, 2, 3), passes close to the fingertip."""
+    top, axis = kp_mm[:, 0], kp_mm[:, 1] - kp_mm[:, 0]
+    along = (-(top * axis).sum(-1) / axis.square().sum(-1).clamp_min(1e-9)).clamp(0.0, 1.0)
+    return (top + along[:, None] * axis).norm(dim=-1) <= MAX_GRASP_DISTANCE_MM
+
 
 def save_shard(path: Path, data: dict[str, torch.Tensor], meta: dict):
     torch.save({**{key: value.cpu() for key, value in data.items()}, "meta": meta}, path)
@@ -63,11 +73,15 @@ def load_shards(
     parts: dict[str, list[torch.Tensor]] = {key: [] for key in KEYS}
     episode_ids: dict[tuple[str, int], int] = {}
     runs: dict[str, dict] = {}
+    dropped = 0
     for file in files:
         shard = torch.load(file, map_location="cpu", weights_only=True)
         run_id = str(shard["meta"]["run_id"])
         run = runs.setdefault(run_id, {"num_samples": 0})
         run.update({key: shard["meta"][key] for key in RUN_KEYS if key in shard["meta"]})
+        held = held_mask(shard["kp_mm"])
+        dropped += int((~held).sum())
+        shard.update({key: value[held] for key, value in shard.items() if torch.is_tensor(value)})
         run["num_samples"] += len(shard["episode"])
         shard["episode"] = torch.tensor(
             [episode_ids.setdefault((run_id, e), len(episode_ids)) for e in shard["episode"].tolist()],
@@ -83,6 +97,8 @@ def load_shards(
             shard[key] = torch.stack(values, dim=1)
         for key in KEYS:
             parts[key].append(shard[key])
+    if dropped:
+        print(f"[INFO] Dropped {dropped} samples with the part not in the gripper.")
     return {**{key: torch.cat(value) for key, value in parts.items()}, "runs": runs}
 
 

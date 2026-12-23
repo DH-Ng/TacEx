@@ -68,6 +68,8 @@ Differences to the NIST robot:
 
 - The controlled and observed frame is `TCP`, the centre between the gelpads.
 - The arm joints have armature 0.1, which the impedance controller needs.
+- `env.task.tilt_change_interval_s=[1.0,3.0]` turns the grasped part between the fingers during the episode, after a
+  random time in this range [s], while it is above the hole. The new tilt is drawn from the tilt range of the reset.
 - The arm joints have friction, fitted to the real Panda (`assets/robot_cfg.py`). The tasks with a grasped part scale it
   by 0.5 to 1.5 per joint at every reset, disable with `env.events.joint_friction=null`.
 - The colliders keep the rest offsets of the USD, so the gripper indents the gelpads by at most 2.5 mm.

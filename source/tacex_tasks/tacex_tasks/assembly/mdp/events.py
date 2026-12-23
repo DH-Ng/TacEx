@@ -182,3 +182,72 @@ class randomize_joint_friction(ManagerTermBase):
         self.asset.write_joint_friction_coefficient_to_sim_index(
             joint_friction_coeff=friction, joint_ids=asset_cfg.joint_ids, env_ids=env_ids, **kwargs
         )
+
+
+class change_held_tilt(ManagerTermBase):
+    """Now and then give the held part a new tilt between the fingers, as if it was pushed, during the episode.
+
+    Runs every step and keeps its own timers, so that ``env.cfg.task.tilt_change_interval_s`` can be set on the command
+    line. None: does nothing. The new tilt is drawn from the ``tilt_range`` of the reset. The part turns about the
+    finger axis around the gelpad centre, and only while it is above the hole.
+    """
+
+    def __init__(self, cfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self.time_left = torch.full((env.num_envs,), torch.inf, device=env.device)
+        self.pending = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+        """Envs which need a new timer."""
+
+    def reset(self, env_ids=None):
+        self.pending[slice(None) if env_ids is None else env_ids] = True
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        env_ids: torch.Tensor,
+        ee_cfg: SceneEntityCfg,
+        held_asset_cfg: SceneEntityCfg,
+    ):
+        interval = env.cfg.task.tilt_change_interval_s
+        if interval is None:
+            return
+        reset_term = env.cfg.events.reset_strategies.params["reset_term"]
+        params = reset_term.params["terms"]["reset_held_asset"].params
+        low, high = params["tilt_range"]
+        if high <= low:
+            raise ValueError("Tilt changes need a tilt range at reset, e.g. env.tactile.grasp_ranges=[3,3,10].")
+
+        sample = math_utils.sample_uniform
+        self.time_left[self.pending] = sample(*interval, (int(self.pending.sum()),), device=env.device)
+        self.pending[:] = False
+        self.time_left -= env.step_dt
+        due = self.time_left <= 0.0
+        self.time_left[due] = sample(*interval, (int(due.sum()),), device=env.device)
+        # a part in the hole cannot turn freely
+        context = env.termination_manager.get_term_cfg("progress_context").func
+        ids = (due & (context.z_distance > env.cfg.task.depth + 0.005)).nonzero().flatten()
+        if len(ids) == 0:
+            return
+
+        robot, held = env.scene[ee_cfg.name], env.scene[held_asset_cfg.name]
+        ee_pos = robot.data.body_link_pos_w.torch[ids, ee_cfg.body_ids].view(-1, 3)
+        ee_quat = robot.data.body_link_quat_w.torch[ids, ee_cfg.body_ids].view(-1, 4)
+        pos, quat = held.data.root_link_pos_w.torch[ids], held.data.root_link_quat_w.torch[ids]
+        # current tilt: rotation about the y axis of the end effector relative to the straight grasp
+        straight = math_utils.quat_mul(
+            ee_quat, params["gripper_grasp_quat"].quat_t(env.device).expand(len(ids), -1)
+        )
+        straight = math_utils.quat_mul(straight, math_utils.quat_inv(params["held_asset_grasp_point"].quat_t(env.device).expand(len(ids), -1)))
+        difference = math_utils.quat_mul(math_utils.quat_inv(ee_quat), math_utils.quat_mul(quat, math_utils.quat_inv(straight)))
+        difference = math_utils.quat_mul(difference, ee_quat)
+        tilt = 2.0 * torch.atan2(difference[:, 1], difference[:, 3])
+        tilt = torch.atan2(torch.sin(tilt), torch.cos(tilt))
+        change = sample(low, high, (len(ids),), device=env.device) - tilt
+        zeros = torch.zeros_like(change)
+        rotation = math_utils.quat_mul(
+            math_utils.quat_mul(ee_quat, math_utils.quat_from_euler_xyz(zeros, change, zeros)),
+            math_utils.quat_inv(ee_quat),
+        )
+        new_pos = ee_pos + math_utils.quat_apply(rotation, pos - ee_pos)
+        new_quat = math_utils.quat_mul(rotation, quat)
+        held.write_root_link_pose_to_sim_index(root_pose=torch.cat((new_pos, new_quat), dim=1), env_ids=ids)

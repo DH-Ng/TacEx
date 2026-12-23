@@ -12,6 +12,7 @@ from .actions import (
     previous_action,
 )
 from .events import (
+    change_held_tilt,
     close_gripper,
     randomize_joint_friction,
     reset_fixed_on_plate,
@@ -61,6 +62,7 @@ __all__ = [
     "asset_position",
     "body_orientation",
     "body_position",
+    "change_held_tilt",
     "close_gripper",
     "commanded_stiffness",
     "dead_end_penalty",

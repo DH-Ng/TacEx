@@ -86,6 +86,9 @@ class GraspedTaskCfg:
     grasp_diameter: float = MISSING
     grasp_jitter_z: float = 0.003
     """Largest offset of the part along the gripper axis at reset [m]."""
+    tilt_change_interval_s: tuple[float, float] | None = None
+    """Give the part a new in-hand tilt during the episode, after a random time in this range [s]. None: the tilt stays
+    as at reset. Needs a tilt range at reset, see :func:`~..mdp.change_held_tilt`."""
 
     inserted_height: float = MISSING
     """Success: height of a centred part [m]."""
@@ -372,6 +375,12 @@ class GraspedEnvCfg(AssemblyEnvCfg):
         self.events.gelpad_compliance = EventTerm(func=mdp.set_gelpad_compliance, mode="reset")
         self.events.fixed_position_noise = EventTerm(
             func=mdp.reset_fixed_position_noise, mode="reset", params={"noise_std": _FIXED_NOISE_STD}
+        )
+        self.events.tilt_change = EventTerm(
+            func=mdp.change_held_tilt,
+            mode="interval",
+            interval_range_s=(0.0, 0.0),
+            params={"ee_cfg": _EE, "held_asset_cfg": _HELD},
         )
         # floating plot windows in the Newton GL viewer, does nothing without it
         self.events.live_plot_windows = EventTerm(
