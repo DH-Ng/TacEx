@@ -82,7 +82,8 @@ class ReachEnv(DirectRLEnv):
     # MARK: pre-physics step calls
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        self.prev_actions[:] = actions
+        self.prev_actions[:] = self.actions
+        self.actions[:] = actions
         # preprocess actions and use them for IK
         self.processed_actions[:, :] = actions * self._action_scale
 
@@ -159,6 +160,7 @@ class ReachEnv(DirectRLEnv):
 
         # initial target - default position
         self.joint_pos_des[env_ids] = joint_pos
+        self.actions[env_ids] = 0.0
         self.prev_actions[env_ids] = 0.0
 
     # MARK: rewards
@@ -192,7 +194,7 @@ class ReachEnv(DirectRLEnv):
         joint_pos = self._robot.data.joint_pos.torch - self._robot.data.default_joint_pos.torch
         joint_vel = self._robot.data.joint_vel.torch - self._robot.data.default_joint_vel.torch
 
-        obs = torch.cat((joint_pos, joint_vel, self.pose_command_b, self.prev_actions), dim=1).float()
+        obs = torch.cat((joint_pos, joint_vel, self.pose_command_b, self.actions), dim=1).float()
 
         return {"policy": obs}
 

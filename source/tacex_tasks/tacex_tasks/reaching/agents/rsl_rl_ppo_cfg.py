@@ -49,3 +49,6 @@ class FrankaReachPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 @configclass
 class FrankaReachImpedancePPORunnerCfg(FrankaReachPPORunnerCfg):
     experiment_name = "franka_reach_impedance_direct"
+    max_iterations = 500
+    actor = FrankaReachPPORunnerCfg().actor.replace(obs_normalization=True)
+    critic = FrankaReachPPORunnerCfg().critic.replace(obs_normalization=True)

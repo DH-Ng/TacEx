@@ -141,7 +141,7 @@ class ReachEnvCfg(DirectRLEnvCfg):
     episode_length_s = 12.0
     # relative task-space actions: (dx, dy, dz, droll, dpitch, dyaw)
     action_space = 6
-    # joint_pos_rel (9) + joint_vel_rel (9) + pose_command (7) + prev_actions (6)
+    # joint_pos_rel (9) + joint_vel_rel (9) + pose_command (7) + last actions (6)
     observation_space = 31
     state_space = 0
 
@@ -218,11 +218,14 @@ class ReachImpedanceEnvCfg(ReachEnvCfg):
     ``translational_stiffness * action_scale`` and the robot gives way when it is pushed harder.
     """
 
+    # observations of ReachEnvCfg + position error (3) + rotation error as axis-angle (3)
+    observation_space = 37
+
     # 240 Hz torque loop, 30 Hz policy
     decimation = 8
 
     # per-dimension scale of the relative pose command, actions are clamped to [-1, 1]
-    action_scale = (0.03, 0.03, 0.03, 0.1, 0.1, 0.1)
+    action_scale = (0.05, 0.05, 0.05, 0.25, 0.25, 0.25)
 
     # gravity acts on the robot and the controller compensates it, as the real Franka does internally
     controller: CartesianImpedanceTrackerCfg = CartesianImpedanceTrackerCfg(gravity_compensation=True)

@@ -37,7 +37,8 @@ class ReachImpedanceEnv(ReachEnv):
         """Force [N] and torque [Nm] of the current push, in the world frame."""
 
     def _pre_physics_step(self, actions: torch.Tensor):
-        self.prev_actions[:] = actions
+        self.prev_actions[:] = self.actions
+        self.actions[:] = actions
         self.processed_actions[:] = actions.clamp(-1.0, 1.0) * self._action_scale
 
         # target = measured pose + pose change (root frame)
@@ -50,6 +51,15 @@ class ReachImpedanceEnv(ReachEnv):
 
         if self.cfg.pushes.enabled:
             self._update_pushes()
+
+    def _get_observations(self) -> dict:
+        obs = super()._get_observations()["policy"]
+        # pose error to the goal (root frame), so that the policy does not have to learn the forward kinematics
+        pos, quat = self.tracker.ee_pose_b
+        goal_pos, goal_quat = self.pose_command_b[:, :3], self.pose_command_b[:, 3:]
+        delta_quat = math_utils.quat_unique(math_utils.quat_mul(goal_quat, math_utils.quat_inv(quat)))
+        rot_error = math_utils.axis_angle_from_quat(delta_quat)
+        return {"policy": torch.cat((obs, goal_pos - pos, rot_error), dim=1)}
 
     def _apply_action(self):
         self.tracker.apply(self.physics_dt)

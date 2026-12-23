@@ -31,7 +31,8 @@ The finger armature that keeps the fingers stable under contact is part of the g
 
 ## Impedance variant (`TacEx-Reach-Impedance-Franka-Direct-v0`)
 
-Same observations, actions dimensions, goals and rewards, but the arm is moved by
+Same action dimensions, goals and rewards, and the same observations plus the position and rotation error to the goal
+(37 in total; the policy did not learn the task without them). The arm is moved by
 `tacex.controllers.CartesianImpedanceTracker` with fixed gains (500 N/m, 50 Nm/rad), as franky does on the real robot.
 Gravity is enabled and the tracker compensates it
 (the other task disables gravity instead). `env.pushes.enabled=true` adds random forces and torques on the end effector (`ReachPushCfg`).
@@ -42,5 +43,6 @@ uv run --extra isaacsim isaaclab train --rl_library rsl_rl --task TacEx-Reach-Im
 
 For the real robot, run the policy at 30 Hz and do what the env does once per step: target = measured pose +
 clamp(action, -1, 1) * `action_scale` (position added, rotation vector applied in the root frame), sent to the tracker
-with the same gains. Push by hand with a force above about 15 N to move it away from the target.
+with the same gains. The observation error terms are goal - measured position and the axis-angle vector of
+goal_quat * inv(measured_quat), both in the root frame. Push by hand with a force above about 25 N to move it away from the target.
 Friction and Coriolis forces are not in the sim tracker.
